@@ -42,15 +42,30 @@
   #measure-box .row { gap: .35rem .5rem; }
   #measure-box button { padding: .2rem .55rem; font-size: .85rem; }
   button.on { background: #1f6f8b; border-color: #8ce2ff; }
+  #files-bar { padding: .45rem clamp(.8rem, 3vw, 2rem); background: #131c2a; border-bottom: 1px solid #33465e; }
+  #files-bar .tab { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #files-bar .tab.on { background: #1f6f8b; border-color: #8ce2ff; }
+  #files-legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; font-size: .85rem; }
+  #files-legend span::before { content: ""; display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; margin-right: .3rem; vertical-align: -.1rem; background: var(--c); }
 </style>
 </head>
 <body>
 <header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
+<nav id="files-bar" aria-label="Rilievi aperti" hidden>
+  <div class="row">
+    <div id="files-tabs" class="row" role="tablist"></div>
+    <label class="picker" for="add-files">＋ Aggiungi file</label><input id="add-files" class="visually-hidden" type="file" accept=".las,.laz" multiple>
+    <button id="close-file" type="button">✕ Chiudi</button>
+    <button id="close-all" type="button">Chiudi tutto</button>
+    <label id="tint-label" hidden><input id="tint" type="checkbox" checked> Colora per file</label>
+  </div>
+  <div id="files-legend" hidden></div>
+</nav>
 <section id="load" aria-label="Apri un rilievo">
   <div id="setup">
     <div id="choose">
-      <p><label for="source">Seleziona il rilievo originale <strong>.las</strong> o <strong>.laz</strong> (anche COPC).</label></p>
-      <input id="source" type="file" accept=".las,.laz,.html">
+      <p><label for="source">Seleziona uno o più rilievi <strong>.las</strong> o <strong>.laz</strong> (anche COPC).</label></p>
+      <input id="source" type="file" accept=".las,.laz,.html" multiple>
       <p><small>Il file viene letto sul tuo computer e non viene caricato da nessuna parte (serve Internet solo per aprire la pagina).</small></p>
     </div>
     <p id="data-choice" hidden><label class="picker" for="data">Apri punti.bin</label><input id="data" class="visually-hidden" type="file" accept=".bin,application/octet-stream"></p>
@@ -565,6 +580,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let chooserSequence = 0;
   let measureMode = false, planAngle = 0, lastCamera = null, measureBreak = false;
   const measures = [];
+  const datasets = [];
+  let activeView = -1;   // index in datasets, or "compare"
+  const tintColors = [[255, 140, 30], [70, 150, 255], [230, 60, 60], [80, 200, 110], [190, 110, 255], [255, 220, 60], [40, 220, 220], [255, 120, 200]];
 
   function report(message = "") {
     element("status").textContent = message;
@@ -618,6 +636,14 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     if (bytes.length !== 16 + 16 * meta.points_shown || token !== meta.data_token) {
       throw Error("I dati non corrispondono alla scheda del rilievo.");
     }
+    if (scene) {
+      scene.gl.deleteBuffer(scene.buffer);
+      scene.gl.deleteProgram(scene.program);
+      scene = null;
+    }
+    lastCamera = null;
+    measures.length = 0;
+    measureBreak = false;
     cloud = meta;
     pointBytes = bytes.subarray(16);
     buildPlan();
@@ -666,6 +692,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     report();
     showEditor();
     refreshRoute();
+    renderMeasures();
     if (cloud.visit && routeLength()) enterTour();
   }
 
@@ -795,6 +822,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     element("editor").hidden = false;
     element("tour").hidden = true;
     updatePlan();
+    renderTabs();
   }
 
   function addWaypoint(x, y) {
@@ -966,7 +994,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, pointBytes, gl.STATIC_DRAW);
     if (gl.getError() !== gl.NO_ERROR) throw Error("Il browser non è riuscito a caricare i punti.");
     for (const [name, type, normal, offset] of [["aPosition", gl.FLOAT, false, 0], ["aColor", gl.UNSIGNED_BYTE, true, 12]]) {
@@ -979,7 +1008,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     gl.clearColor(0.055, 0.079, 0.12, 1);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    return { gl, uniforms };
+    return { gl, uniforms, buffer, program };
   }
 
   function eyeHeight() {
@@ -995,6 +1024,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     element("heading").hidden = true;
     element("editor").hidden = true;
     element("tour").hidden = false;
+    element("files-bar").hidden = true;
     setPlaying(false);
     distance = 0;
     yaw = pitch = 0;
@@ -1097,7 +1127,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const bytes = new Uint8Array(pointBytes.buffer, pointBytes.byteOffset - 16, pointBytes.byteLength + 16);
     byId("cloud-points").textContent = cloud.data_file ? "" : bytesToBase64(bytes);
     for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
-    for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box"]) byId(id).hidden = true;
+    for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box", "files-bar"]) byId(id).hidden = true;
+    byId("files-tabs").replaceChildren();
+    byId("files-legend").replaceChildren();
     byId("measure-rows").replaceChildren();
     byId("heading").hidden = false;
     byId("load").hidden = false;
@@ -1134,8 +1166,14 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   }
 
   element("source").addEventListener("change", async event => {
-    const file = event.target.files[0];
+    const chosen = Array.from(event.target.files);
     event.target.value = "";
+    if (chosen.length > 1 || (chosen.length === 1 && /\.la[sz]$/i.test(chosen[0].name))) {
+      if (chosen.every(f => /\.la[sz]$/i.test(f.name))) { await addFiles(chosen, event.target); return; }
+      report("Per aprire più file scegli solo file .las o .laz.");
+      return;
+    }
+    const file = chosen[0];
     if (!file) return;
     const sequence = ++chooserSequence;
     pending = null;
@@ -1466,6 +1504,221 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     if (!measures.length) return;
     const base = (cloud?.file_name ?? "rilievo").replace(/\.[^.]+$/, "");
     offerFile(base + "_misure.csv", new Blob(["﻿" + measureText(";")], { type: "text/csv;charset=utf-8" }));
+  });
+
+  // ---------------- Più rilievi: schede, confronto, chiudi
+  function storeView() {
+    if (activeView === -1 || !cloud) return;
+    const state = { route: route.map(p => p.slice()), measures: measures.map(m => ({ p: m.p.slice(), start: m.start })), height: element("height").value };
+    if (activeView === "compare") compareState = state;
+    else if (datasets[activeView]) datasets[activeView].state = state;
+  }
+  let compareState = null, compareCache = null;
+
+  function restoreView(state) {
+    if (!state) return;
+    route.length = 0;
+    route.push(...state.route);
+    element("height").value = state.height;
+    measures.push(...state.measures);
+    refreshRoute();
+    renderMeasures();
+  }
+
+  async function addFiles(files, input) {
+    input.disabled = true;
+    let added = 0;
+    try {
+      for (const [k, file] of files.entries()) {
+        report("Lettura di " + file.name + " (" + (k + 1) + " di " + files.length + ")…");
+        try {
+          const { meta, bytes } = await readLasCloud(file, message => report(file.name + ": " + message));
+          checkMetadata(meta);
+          datasets.push({ meta, bytes, state: null });
+          added++;
+        } catch (error) {
+          report(file.name + ": " + (error.message || "il rilievo non è leggibile."));
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+      }
+    } finally {
+      input.disabled = false;
+    }
+    if (!added) return;
+    compareCache = null;
+    openView(datasets.length - added);
+  }
+
+  function openView(which) {
+    storeView();
+    try {
+      if (which === "compare") {
+        compareCache ??= buildComparison();
+        pending = { meta: checkMetadata(compareCache.meta) };
+        activeView = "compare";
+        installCloud(applyTint(compareCache));
+        restoreView(compareState);
+      } else {
+        const ds = datasets[which];
+        pending = { meta: checkMetadata(ds.meta) };
+        activeView = which;
+        installCloud(ds.bytes);
+        restoreView(ds.state);
+      }
+    } catch (error) {
+      report(error.message || "Impossibile aprire il rilievo.");
+    }
+    renderTabs();
+  }
+
+  function buildComparison() {
+    const low = [0, 1, 2].map(axis => Math.min(...datasets.map(d => d.meta.bounds[axis][0])));
+    const high = [0, 1, 2].map(axis => Math.max(...datasets.map(d => d.meta.bounds[axis][1])));
+    const extents = high.map((h, axis) => h - low[axis]);
+    const width = Math.max(...extents) || 1;
+    const center = low.map((l, axis) => l + extents[axis] / 2);
+    const total = datasets.reduce((sum, d) => sum + d.meta.points_shown, 0);
+    const keepEvery = Math.max(1, Math.ceil(total / 2_000_000));
+    const counts = datasets.map(d => Math.ceil(d.meta.points_shown / keepEvery));
+    const shown = counts.reduce((a, b) => a + b, 0);
+    const bytes = new Uint8Array(16 + 16 * shown);
+    crypto.getRandomValues(bytes.subarray(0, 16));
+    const out = new DataView(bytes.buffer);
+    const owner = new Uint8Array(shown);
+    let k = 0;
+    datasets.forEach((d, index) => {
+      const src = new DataView(d.bytes.buffer, d.bytes.byteOffset + 16, d.bytes.byteLength - 16);
+      const scale = d.meta.scale ?? (Math.max(...d.meta.bounds.map(([a, b]) => b - a)) || 1);
+      const own = d.meta.bounds.map(([a, b]) => (a + b) / 2);
+      for (let i = 0; i < d.meta.points_shown; i += keepEvery) {
+        const o = i * 16, w = 16 + k * 16;
+        for (let axis = 0; axis < 3; axis++) {
+          const real = src.getFloat32(o + axis * 4, true) * scale + own[axis];
+          out.setFloat32(w + axis * 4, (real - center[axis]) / width, true);
+        }
+        bytes[w + 12] = d.bytes[16 + o + 12]; bytes[w + 13] = d.bytes[16 + o + 13]; bytes[w + 14] = d.bytes[16 + o + 14]; bytes[w + 15] = 255;
+        owner[k] = index;
+        k++;
+      }
+    });
+    const first = datasets[0].meta;
+    const meta = {
+      file_name: "Confronto: " + datasets.map(d => d.meta.file_name).join(" + "),
+      file_format: "Confronto di " + datasets.length + " rilievi",
+      point_count: datasets.reduce((sum, d) => sum + d.meta.point_count, 0), points_shown: k,
+      bounds: low.map((l, axis) => [l, high[axis]]), scale: width,
+      has_rgb: datasets.some(d => d.meta.has_rgb), has_intensity: true,
+      crs: first.crs, attributes: ["X", "Y", "Z", "RGB"],
+      data_token: Array.from(bytes.subarray(0, 16), x => x.toString(16).padStart(2, "0")).join(""),
+      data_file: k > maxInlinePoints ? "punti.bin" : null,
+    };
+    const separate = datasets.some((d, i) => datasets.some((e, j) => j > i && d.meta.bounds.every(([a, b], axis) => b < e.meta.bounds[axis][0] || a > e.meta.bounds[axis][1])));
+    return { meta, bytes: bytes.subarray(0, 16 + 16 * k), owner, separate };
+  }
+
+  function applyTint(cache) {
+    if (!element("tint").checked) return cache.bytes;
+    const bytes = cache.bytes.slice();
+    for (let i = 0; i < cache.meta.points_shown; i++) {
+      const c = tintColors[cache.owner[i] % tintColors.length], w = 16 + i * 16;
+      for (let ch = 0; ch < 3; ch++) bytes[w + 12 + ch] = Math.round(0.35 * bytes[w + 12 + ch] + 0.65 * c[ch]);
+    }
+    return bytes;
+  }
+
+  function renderTabs() {
+    const bar = element("files-bar");
+    bar.hidden = datasets.length === 0 || element("editor").hidden;
+    const tabs = element("files-tabs");
+    tabs.replaceChildren();
+    datasets.forEach((d, i) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "tab" + (activeView === i ? " on" : "");
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(activeView === i));
+      b.textContent = d.meta.file_name; b.title = d.meta.file_name;
+      b.addEventListener("click", () => { if (activeView !== i) openView(i); });
+      tabs.append(b);
+    });
+    if (datasets.length > 1) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "tab" + (activeView === "compare" ? " on" : "");
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(activeView === "compare"));
+      b.textContent = "⧉ Confronto (" + datasets.length + ")";
+      b.addEventListener("click", () => { if (activeView !== "compare") openView("compare"); });
+      tabs.append(b);
+    }
+    const comparing = activeView === "compare";
+    element("tint-label").hidden = !comparing;
+    element("close-file").textContent = comparing ? "✕ Chiudi confronto" : "✕ Chiudi";
+    const legend = element("files-legend");
+    legend.replaceChildren();
+    legend.hidden = !comparing;
+    if (comparing) {
+      datasets.forEach((d, i) => {
+        const s = document.createElement("span");
+        s.textContent = d.meta.file_name;
+        if (element("tint").checked) s.style.setProperty("--c", "rgb(" + tintColors[i % tintColors.length].join(",") + ")");
+        legend.append(s);
+      });
+      if (compareCache?.separate) {
+        const s = document.createElement("small");
+        s.className = "muted";
+        s.textContent = "Attenzione: alcuni rilievi non si toccano (coordinate diverse o lontane).";
+        legend.append(s);
+      }
+    }
+  }
+
+  function resetToStart() {
+    setPlaying(false);
+    if (scene) { scene.gl.deleteBuffer(scene.buffer); scene.gl.deleteProgram(scene.program); scene = null; }
+    cloud = null; pointBytes = null; samples = null; pending = null; projection = null; background = null;
+    route.length = 0; track = []; measures.length = 0; lastCamera = null;
+    activeView = -1; compareState = null; compareCache = null;
+    setMeasureMode(false);
+    element("measure-box").hidden = true;
+    element("editor").hidden = true;
+    element("tour").hidden = true;
+    element("heading").hidden = false;
+    element("count").hidden = true;
+    element("title").textContent = "Visita 3D a quota occhi";
+    document.title = "Visita 3D a quota occhi";
+    element("load").hidden = false;
+    element("choose").hidden = false;
+    element("data-choice").hidden = true;
+    editMode = true;
+    renderTabs();
+    report();
+  }
+
+  element("add-files").addEventListener("change", async event => {
+    const files = Array.from(event.target.files).filter(f => /\.la[sz]$/i.test(f.name));
+    event.target.value = "";
+    if (files.length) await addFiles(files, event.target);
+  });
+  element("close-file").addEventListener("click", () => {
+    if (activeView === "compare") {
+      compareState = null;
+      openView(0);
+      return;
+    }
+    if (activeView === -1) return;
+    datasets.splice(activeView, 1);
+    compareCache = null; compareState = null;
+    activeView = -1;
+    if (datasets.length) openView(0);
+    else resetToStart();
+  });
+  element("close-all").addEventListener("click", () => {
+    datasets.length = 0;
+    resetToStart();
+  });
+  element("tint").addEventListener("change", () => {
+    if (activeView !== "compare" || !compareCache) return;
+    storeView();
+    installCloud(applyTint(compareCache));
+    restoreView(compareState);
+    renderTabs();
   });
 
   if (element("cloud-metadata").textContent.trim()) {
