@@ -35,7 +35,11 @@
   .picker:has(+ input:focus-visible) { outline: 2px solid #8ce2ff; outline-offset: 3px; }
   [hidden] { display: none !important; }
   #overlay { position: absolute; inset: 0; width: 100%; height: 100dvh; pointer-events: none; }
-  #measure-box { position: fixed; top: .6rem; right: .6rem; z-index: 5; max-width: min(36rem, calc(100vw - 1.2rem)); max-height: 45dvh; overflow: auto; background: #182232f2; border: 1px solid #546d89; border-radius: .6rem; padding: .55rem .7rem; font-size: .85rem; }
+  #lang-switch { position: fixed; top: .5rem; right: .6rem; z-index: 6; display: flex; gap: .25rem; }
+  #lang-switch button { padding: .2rem .5rem; font-size: .8rem; }
+  #lang-switch button.on { background: #1f6f8b; border-color: #8ce2ff; }
+  #heading { padding-right: 9rem; }
+  #measure-box { position: fixed; top: 2.7rem; right: .6rem; z-index: 5; max-width: min(36rem, calc(100vw - 1.2rem)); max-height: 45dvh; overflow: auto; background: #182232f2; border: 1px solid #546d89; border-radius: .6rem; padding: .55rem .7rem; font-size: .85rem; }
   #measure-box table { border-collapse: collapse; width: 100%; margin: .35rem 0; }
   #measure-box th, #measure-box td { border-bottom: 1px solid #33465e; padding: .15rem .4rem; text-align: right; white-space: nowrap; }
   #measure-box th:first-child, #measure-box td:first-child { text-align: left; }
@@ -1805,6 +1809,239 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       prepareVisit(JSON.parse(element("cloud-metadata").textContent), element("cloud-points").textContent.trim());
     } catch (error) { report(error.message); }
   }
+</script>
+<script id="i18n">
+  // Lingue dell'interfaccia: IT (originale), EN, EL. Il codice scrive i testi in italiano; qui vengono tradotti.
+  (() => {
+    const P = [
+      ["Il file viene letto sul tuo computer e non viene caricato da nessuna parte (serve Internet solo per aprire la pagina).", "The file is read on your computer and is not uploaded anywhere (Internet is needed only to open the page).", "Το αρχείο διαβάζεται στον υπολογιστή σας και δεν ανεβαίνει πουθενά (το Internet χρειάζεται μόνο για να ανοίξει η σελίδα)."],
+      ["Clicca sull’ingresso e su un punto più avanti. Controlla in pianta che la linea gialla segua il passaggio.", "Click the entrance and a point further on. Check on the plan that the yellow line follows the passage.", "Κάντε κλικ στην είσοδο και σε ένα σημείο πιο μέσα. Ελέγξτε στην κάτοψη ότι η κίτρινη γραμμή ακολουθεί το πέρασμα."],
+      [" non segue una zona continua della scansione. Annulla l’ultimo punto o disattiva Segui il passaggio.", " does not follow a continuous part of the scan. Undo the last point or turn off Follow the passage.", " δεν ακολουθεί συνεχή περιοχή της σάρωσης. Αναιρέστε το τελευταίο σημείο ή απενεργοποιήστε το Ακολούθησε το πέρασμα."],
+      ["L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.", "Height is in metres if the survey is metric. Floor and ceiling are estimated from the points.", "Το ύψος είναι σε μέτρα αν η αποτύπωση είναι μετρική. Δάπεδο και οροφή εκτιμώνται από τα σημεία."],
+      ["Il file LAZ supera 512 MiB, il limite di questa versione per la decodifica locale.", "The LAZ file exceeds 512 MiB, the limit of this version for local decoding.", "Το αρχείο LAZ ξεπερνά τα 512 MiB, το όριο αυτής της έκδοσης για τοπική αποκωδικοποίηση."],
+      ["Attenzione: alcuni rilievi non si toccano (coordinate diverse o lontane).", "Warning: some surveys do not touch (different or distant coordinates).", "Προσοχή: ορισμένες αποτυπώσεις δεν εφάπτονται (διαφορετικές ή απομακρυσμένες συντεταγμένες)."],
+      ["Estrai lo ZIP e apri visita_3D.html. Quando richiesto, seleziona punti.bin.", "Extract the ZIP and open visita_3D.html. When asked, select punti.bin.", "Αποσυμπιέστε το ZIP και ανοίξτε το visita_3D.html. Όταν ζητηθεί, επιλέξτε το punti.bin."],
+      ["Ingresso impostato. Aggiungi un secondo punto lungo il passaggio.", "Entrance set. Add a second point along the passage.", "Η είσοδος ορίστηκε. Προσθέστε δεύτερο σημείο κατά μήκος του περάσματος."],
+      ["Rotella o pizzico per lo zoom, trascina per spostare la pianta.", "Scroll or pinch to zoom, drag to move the plan.", "Ροδέλα ή τσίμπημα για ζουμ, σύρετε για να μετακινήσετε την κάτοψη."],
+      ["Troppi pochi punti in questa zona. Scegli un punto più avanti.", "Too few points here. Choose a point further on.", "Πολύ λίγα σημεία εδώ. Επιλέξτε ένα σημείο πιο μέσα."],
+      ["Pianta del rilievo. Clicca per aggiungere un punto del percorso.", "Survey plan. Click to add a route point.", "Κάτοψη της αποτύπωσης. Κάντε κλικ για να προσθέσετε σημείο διαδρομής."],
+      ["↑ ↓ o W/S per camminare. Trascina per guardarti intorno.", "↑ ↓ or W/S to walk. Drag to look around.", "↑ ↓ ή W/S για να περπατήσετε. Σύρετε για να κοιτάξετε γύρω."],
+      ["Clicca sulla pianta o sulla nuvola per aggiungere punti.", "Click the plan or the point cloud to add points.", "Κάντε κλικ στην κάτοψη ή στο νέφος για να προσθέσετε σημεία."],
+      ["Questo LAZ usa un formato di punti con waveform non supportato (", "This LAZ uses an unsupported waveform point format (", "Αυτό το LAZ χρησιμοποιεί μη υποστηριζόμενη μορφή σημείων με waveform ("],
+      ["Tabella copiata: incollala in Excel o in un documento.", "Table copied: paste it into Excel or a document.", "Ο πίνακας αντιγράφηκε: επικολλήστε τον στο Excel ή σε έγγραφο."],
+      ["La dimensione di punti.bin non corrisponde al rilievo.", "The size of punti.bin does not match the survey.", "Το μέγεθος του punti.bin δεν αντιστοιχεί στην αποτύπωση."],
+      ["Il lettore LAZ non riesce a decodificare questo file.", "The LAZ reader cannot decode this file.", "Ο αναγνώστης LAZ δεν μπορεί να αποκωδικοποιήσει αυτό το αρχείο."],
+      ["Seleziona punti.bin dalla stessa cartella dell’HTML.", "Select punti.bin from the same folder as the HTML.", "Επιλέξτε το punti.bin από τον ίδιο φάκελο με το HTML."],
+      ["Il file non contiene un’intestazione LAS/LAZ valida.", "The file does not contain a valid LAS/LAZ header.", "Το αρχείο δεν περιέχει έγκυρη κεφαλίδα LAS/LAZ."],
+      ["Misura: nessun punto della nuvola sotto il cursore.", "Measure: no cloud point under the cursor.", "Μέτρηση: κανένα σημείο του νέφους κάτω από τον δείκτη."],
+      ["Il salvataggio non è disponibile in questa vista.", "Saving is not available in this view.", "Η αποθήκευση δεν είναι διαθέσιμη σε αυτή την προβολή."],
+      ["Scegli un punto più distante lungo il passaggio.", "Choose a point further along the passage.", "Επιλέξτε ένα σημείο πιο μακριά κατά μήκος του περάσματος."],
+      ["L’intestazione LAS/LAZ contiene valori incoerenti.", "The LAS/LAZ header contains inconsistent values.", "Η κεφαλίδα LAS/LAZ περιέχει ασυνεπείς τιμές."],
+      ["Per aprire più file scegli solo file .las o .laz.", "To open several files choose only .las or .laz files.", "Για πολλά αρχεία επιλέξτε μόνο αρχεία .las ή .laz."],
+      ["Misura: clicca sopra la nuvola visibile in pianta.", "Measure: click on the cloud visible in the plan.", "Μέτρηση: κάντε κλικ πάνω στο νέφος που φαίνεται στην κάτοψη."],
+      ["La struttura LAZ non corrisponde all’intestazione.", "The LAZ structure does not match the header.", "Η δομή του LAZ δεν αντιστοιχεί στην κεφαλίδα."],
+      ["I dati non corrispondono alla scheda del rilievo.", "The data do not match the survey sheet.", "Τα δεδομένα δεν αντιστοιχούν στο δελτίο της αποτύπωσης."],
+      [" m. Le misure sono in metri se il rilievo è metrico.", " m. Measurements are in metres if the survey is metric.", " m. Οι μετρήσεις είναι σε μέτρα αν η αποτύπωση είναι μετρική."],
+      ["Clicca al centro della nuvola visibile in pianta.", "Click in the middle of the cloud visible in the plan.", "Κάντε κλικ στο κέντρο του νέφους που φαίνεται στην κάτοψη."],
+      ["Scegli un HTML prodotto da PointCloud Viewer.", "Choose an HTML made by PointCloud Viewer.", "Επιλέξτε ένα HTML που δημιουργήθηκε από το PointCloud Viewer."],
+      ["Il browser non è riuscito a caricare i punti.", "The browser could not load the points.", "Ο φυλλομετρητής δεν μπόρεσε να φορτώσει τα σημεία."],
+      ["Memoria insufficiente per aprire il file LAZ.", "Not enough memory to open the LAZ file.", "Ανεπαρκής μνήμη για το άνοιγμα του αρχείου LAZ."],
+      ["Il percorso può contenere fino a 200 punti.", "The route can contain up to 200 points.", "Η διαδρομή μπορεί να έχει έως 200 σημεία."],
+      ["Il conteggio dei punti letti è incompleto.", "The count of points read is incomplete.", "Η καταμέτρηση των σημείων που διαβάστηκαν είναι ελλιπής."],
+      ["Versione LAS/LAZ assente o non supportata.", "LAS/LAZ version missing or not supported.", "Η έκδοση LAS/LAZ λείπει ή δεν υποστηρίζεται."],
+      ["Memoria insufficiente per leggere i punti.", "Not enough memory to read the points.", "Ανεπαρκής μνήμη για την ανάγνωση των σημείων."],
+      ["L’HTML non contiene i dati del rilievo.", "The HTML does not contain the survey data.", "Το HTML δεν περιέχει τα δεδομένα της αποτύπωσης."],
+      ["WebGL non è disponibile in questo browser.", "WebGL is not available in this browser.", "Το WebGL δεν είναι διαθέσιμο σε αυτόν τον φυλλομετρητή."],
+      ["La scheda del rilievo non è compatibile.", "The survey sheet is not compatible.", "Το δελτίο της αποτύπωσης δεν είναι συμβατό."],
+      ["Ruota di 90 gradi in senso antiorario", "Rotate 90 degrees anticlockwise", "Περιστροφή 90 μοιρών αριστερόστροφα"],
+      ["Nessuna coordinata valida da mostrare.", "No valid coordinates to show.", "Δεν υπάρχουν έγκυρες συντεταγμένες για εμφάνιση."],
+      ["CRS da verificare. Vista in coordinate locali.", "CRS to be checked. Shown in local coordinates.", "Το CRS πρέπει να ελεγχθεί. Προβολή σε τοπικές συντεταγμένες."],
+      ["Assente. Vista in coordinate locali.", "Missing. Shown in local coordinates.", "Απουσιάζει. Προβολή σε τοπικές συντεταγμένες."],
+      ["Ruota di 90 gradi in senso orario", "Rotate 90 degrees clockwise", "Περιστροφή 90 μοιρών δεξιόστροφα"],
+      ["Il percorso salvato non è valido.", "The saved route is not valid.", "Η αποθηκευμένη διαδρομή δεν είναι έγκυρη."],
+      ["Apertura del file compresso…", "Opening the compressed file…", "Άνοιγμα του συμπιεσμένου αρχείου…"],
+      ["Impossibile aprire il rilievo.", "Cannot open the survey.", "Δεν είναι δυνατό να ανοίξει η αποτύπωση."],
+      ["Scarica pacchetto della visita", "Download visit package", "Λήψη πακέτου περιήγησης"],
+      ["Traccia il percorso in pianta", "Draw the route on the plan", "Χαράξτε τη διαδρομή στην κάτοψη"],
+      ["Riferimento spaziale incerto.", "Uncertain spatial reference.", "Αβέβαιο χωρικό σύστημα αναφοράς."],
+      ["Posizione lungo il percorso", "Position along the route", "Θέση κατά μήκος της διαδρομής"],
+      ["Il rilievo non è leggibile.", "The survey cannot be read.", "Η αποτύπωση δεν μπορεί να διαβαστεί."],
+      ["Scarica HTML della visita", "Download visit HTML", "Λήψη HTML περιήγησης"],
+      ["Il file LAS è incompleto.", "The LAS file is incomplete.", "Το αρχείο LAS είναι ελλιπές."],
+      ["Visita 3D a quota occhi", "3D visit at eye level", "Τρισδιάστατη περιήγηση στο ύψος των ματιών"],
+      ["Seleziona uno o più rilievi", "Select one or more surveys", "Επιλέξτε μία ή περισσότερες αποτυπώσεις"],
+      ["Salvataggio non riuscito", "Saving failed", "Η αποθήκευση απέτυχε"],
+      ["Abbassati sotto la volta", "Duck under the ceiling", "Σκύψε κάτω από την οροφή"],
+      ["Visita in prima persona", "First-person visit", "Περιήγηση σε πρώτο πρόσωπο"],
+      ["Il rilievo è vuoto.", "The survey is empty.", "Η αποτύπωση είναι κενή."],
+      ["✕ Chiudi confronto", "✕ Close comparison", "✕ Κλείσιμο σύγκρισης"],
+      ["Lettura dei punti… ", "Reading points… ", "Ανάγνωση σημείων… "],
+      [" · anteprima campionata", " · sampled preview", " · δειγματοληπτική προεπισκόπηση"],
+      ["Annulla ultimo punto", "Undo last point", "Αναίρεση τελευταίου σημείου"],
+      ["Ingrandisci la pianta", "Zoom in on the plan", "Μεγέθυνση κάτοψης"],
+      ["Lettura del rilievo…", "Reading the survey…", "Ανάγνωση της αποτύπωσης…"],
+      ["Vista a quota occhi", "Eye-level view", "Προβολή στο ύψος των ματιών"],
+      ["Totale tratti: ", "Total of segments: ", "Σύνολο τμημάτων: "],
+      ["Scheda del rilievo", "Survey sheet", "Δελτίο αποτύπωσης"],
+      ["Segui il passaggio", "Follow the passage", "Ακολούθησε το πέρασμα"],
+      ["Entra nel rilievo", "Enter the survey", "Είσοδος στην αποτύπωση"],
+      ["unità dall’ingresso", "units from the entrance", "μονάδες από την είσοδο"],
+      ["unità di percorso", "units of route", "μονάδες διαδρομής"],
+      ["Orizzontale (m)", "Horizontal (m)", "Οριζόντια (m)"],
+      ["Dislivello (m)", "Height difference (m)", "Υψομετρική διαφορά (m)"],
+      ["Riduci la pianta", "Zoom out of the plan", "Σμίκρυνση κάτοψης"],
+      ["📏 Misura attiva", "📏 Measuring", "📏 Μέτρηση ενεργή"],
+      ["＋ Aggiungi file", "＋ Add files", "＋ Προσθήκη αρχείων"],
+      ["Rotazione pianta", "Plan rotation", "Περιστροφή κάτοψης"],
+      ["Apri un rilievo", "Open a survey", "Άνοιγμα αποτύπωσης"],
+      ["Tratto 3D (m)", "3D segment (m)", "Τμήμα 3D (m)"],
+      ["Copia tabella", "Copy table", "Αντιγραφή πίνακα"],
+      ["Colora per file", "Colour by file", "Χρώμα ανά αρχείο"],
+      ["Rilievi aperti", "Open surveys", "Ανοιχτές αποτυπώσεις"],
+      ["RGB del rilievo", "Survey RGB", "RGB της αποτύπωσης"],
+      ["Traccia il percorso", "Draw the route", "Χάραξη διαδρομής"],
+      ["Punti visualizzati", "Points shown", "Εμφανιζόμενα σημεία"],
+      ["Cancella tutto", "Clear all", "Διαγραφή όλων"],
+      ["Torna in pianta", "Back to the plan", "Επιστροφή στην κάτοψη"],
+      ["Altezza occhi", "Eye height", "Ύψος ματιών"],
+      ["Apri punti.bin", "Open punti.bin", "Άνοιγμα punti.bin"],
+      ["Annulla ultimo", "Undo last", "Αναίρεση τελευταίου"],
+      ["Guarda avanti", "Look ahead", "Κοίτα μπροστά"],
+      ["Dimensione punti", "Point size", "Μέγεθος σημείων"],
+      ["Velocità Play", "Play speed", "Ταχύτητα αναπαραγωγής"],
+      ["Chiudi tutto", "Close all", "Κλείσιμο όλων"],
+      ["Nuovo tratto", "New segment", "Νέο τμήμα"],
+      ["Scarica CSV", "Download CSV", "Λήψη CSV"],
+      ["Abbassata a ", "Lowered to ", "Χαμήλωσε στα "],
+      ["(anche COPC).", "(also COPC).", "(και COPC)."],
+      ["Per quota Z", "By Z height", "Κατά υψόμετρο Z"],
+      ["Disponibile", "Available", "Διαθέσιμη"],
+      ["Visita 3D", "3D visit", "Περιήγηση 3D"],
+      ["Lettura di ", "Reading ", "Ανάγνωση "],
+      ["Il tratto ", "Segment ", "Το τμήμα "],
+      ["✕ Chiudi", "✕ Close", "✕ Κλείσιμο"],
+      ["⧉ Confronto (", "⧉ Comparison (", "⧉ Σύγκριση ("],
+      ["Confronto: ", "Comparison: ", "Σύγκριση: "],
+      ["📏 Misura", "📏 Measure", "📏 Μέτρηση"],
+      ["⏸ Pausa", "⏸ Pause", "⏸ Παύση"],
+      ["Dislivello", "Height diff.", "Υψ. διαφορά"],
+      ["Tratto 3D", "3D segment", "Τμήμα 3D"],
+      ["Intensità", "Intensity", "Ένταση"],
+      ["Attributi", "Attributes", "Χαρακτηριστικά"],
+      ["Formato", "Format", "Μορφή"],
+      ["Colori", "Colours", "Χρώματα"],
+      ["Assente", "Missing", "Απουσιάζει"],
+      ["Orizz.", "Horiz.", "Οριζ."],
+      ["Adatta", "Fit", "Προσαρμογή"],
+      ["Indietro", "Back", "Πίσω"],
+      ["Avanti", "Forward", "Μπροστά"],
+      ["Misure", "Measurements", "Μετρήσεις"],
+      ["Ingresso", "Entrance", "Είσοδος"],
+      ["Punto", "Point", "Σημείο"],
+      ["Quota", "Height", "Υψόμετρο"],
+    ].sort((a, b) => b[0].length - a[0].length);
+    const R = [
+      [/([\d.,]+) di ([\d.,]+) punti/g, "$1 of $2 points", "$1 από $2 σημεία"],
+      [/\((\d+) di (\d+)\)/g, "($1 of $2)", "($1 από $2)"],
+      [/Confronto di (\d+) rilievi/g, "Comparison of $1 surveys", "Σύγκριση $1 αποτυπώσεων"],
+    ];
+    const names = { it: "IT", en: "EN", el: "ΕΛ" };
+    let lang = "it";
+    try { const saved = localStorage.getItem("visita3d-lang"); if (saved in names) lang = saved; } catch (e) {}
+    const source = new WeakMap(), ours = new WeakMap();
+    // Le voci di una sola parola si traducono solo se sono tutto il testo (così i nomi dei file restano intatti).
+    const single = P.filter(p => /^[\p{L}.]+$/u.test(p[0]));
+    const phrases = P.filter(p => !single.includes(p));
+    const tr = text => {
+      if (lang === "it" || !text.trim()) return text;
+      const k = lang === "en" ? 1 : 2;
+      const word = single.find(p => p[0] === text.trim());
+      if (word) return text.replace(word[0], word[k]);
+      if (text === " o ") return k === 1 ? " or " : " ή ";
+      let out = text;
+      for (const r of R) out = out.replace(r[0], r[k]);
+      for (const p of phrases) if (out.includes(p[0])) out = out.split(p[0]).join(p[k]);
+      return out;
+    };
+    const skip = node => {
+      const parent = node.parentElement;
+      return !parent || parent.closest("script, style, #files-tabs, #files-legend, #measure-rows, #lang-switch");
+    };
+    function translateText(node) {
+      if (skip(node) && !(source.get(node) ?? node.nodeValue).startsWith("⧉")) return;
+      const value = node.nodeValue;
+      if (ours.get(node) !== value) source.set(node, value);
+      const out = tr(source.get(node));
+      ours.set(node, out);
+      if (out !== value) node.nodeValue = out;
+    }
+    function translateTree(root) {
+      if (root.nodeType === 3) { translateText(root); return; }
+      if (root.nodeType !== 1) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) translateText(n);
+      for (const el of [root, ...root.querySelectorAll("[aria-label], [title]")]) {
+        if (!el.getAttribute || el.closest("#files-tabs, #lang-switch")) continue;
+        for (const attr of ["aria-label", "title"]) {
+          if (!el.hasAttribute(attr)) continue;
+          const key = "data-it-" + attr;
+          if (!el.hasAttribute(key)) el.setAttribute(key, el.getAttribute(attr));
+          el.setAttribute(attr, tr(el.getAttribute(key)));
+        }
+      }
+    }
+    let titleSource = document.title, titleOurs = null;
+    function translateTitle() {
+      if (document.title !== titleOurs) titleSource = document.title;
+      titleOurs = tr(titleSource);
+      if (document.title !== titleOurs) document.title = titleOurs;
+    }
+    const observer = new MutationObserver(records => {
+      observer.disconnect();
+      for (const r of records) {
+        if (r.type === "characterData") translateText(r.target);
+        else for (const n of r.addedNodes) translateTree(n);
+      }
+      translateTitle();
+      observe();
+    });
+    const observe = () => observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    const bar = document.createElement("div");
+    bar.id = "lang-switch";
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "Lingua / Language / Γλώσσα");
+    for (const code of Object.keys(names)) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = names[code]; b.dataset.lang = code; b.lang = code;
+      b.addEventListener("click", () => setLang(code));
+      bar.append(b);
+    }
+    document.body.append(bar);
+    function setLang(code) {
+      lang = code;
+      try { localStorage.setItem("visita3d-lang", code); } catch (e) {}
+      document.documentElement.lang = code;
+      for (const b of bar.children) { b.classList.toggle("on", b.dataset.lang === code); b.setAttribute("aria-pressed", String(b.dataset.lang === code)); }
+      observer.disconnect();
+      translateTree(document.body);
+      translateTitle();
+      observe();
+      if (typeof paintPlan === "function") paintPlan();
+    }
+    // Testi disegnati sulla pianta (etichetta "Ingresso").
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+      return fillText.call(this, typeof text === "string" ? tr(text) : text, ...rest);
+    };
+    // La visita salvata in HTML parte sempre dai testi originali in italiano.
+    document.getElementById("save").addEventListener("click", () => {
+      const current = lang;
+      if (current === "it") return;
+      setLang("it");
+      setTimeout(() => setLang(current), 0);
+    }, true);
+    setLang(lang);
+  })();
 </script>
 </body>
 </html>
