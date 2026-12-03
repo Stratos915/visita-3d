@@ -34,6 +34,14 @@
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .picker:has(+ input:focus-visible) { outline: 2px solid #8ce2ff; outline-offset: 3px; }
   [hidden] { display: none !important; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100dvh; pointer-events: none; }
+  #measure-box { position: fixed; top: .6rem; right: .6rem; z-index: 5; max-width: min(36rem, calc(100vw - 1.2rem)); max-height: 45dvh; overflow: auto; background: #182232f2; border: 1px solid #546d89; border-radius: .6rem; padding: .55rem .7rem; font-size: .85rem; }
+  #measure-box table { border-collapse: collapse; width: 100%; margin: .35rem 0; }
+  #measure-box th, #measure-box td { border-bottom: 1px solid #33465e; padding: .15rem .4rem; text-align: right; white-space: nowrap; }
+  #measure-box th:first-child, #measure-box td:first-child { text-align: left; }
+  #measure-box .row { gap: .35rem .5rem; }
+  #measure-box button { padding: .2rem .55rem; font-size: .85rem; }
+  button.on { background: #1f6f8b; border-color: #8ce2ff; }
 </style>
 </head>
 <body>
@@ -61,13 +69,32 @@
       <button id="enter" type="button" disabled>Entra nel rilievo</button>
       <button id="save" type="button" disabled>Scarica HTML della visita</button>
     </div>
+    <div class="row" style="margin-top:.45rem">
+      <label for="plan-angle">Rotazione pianta</label><input id="plan-angle" type="range" min="0" max="359" step="1" value="0">
+      <output id="plan-angle-value" for="plan-angle">0°</output>
+      <button id="rotate-left" type="button" aria-label="Ruota di 90 gradi in senso antiorario">↺ 90°</button>
+      <button id="rotate-right" type="button" aria-label="Ruota di 90 gradi in senso orario">↻ 90°</button>
+      <button class="measure-toggle" type="button" aria-pressed="false">📏 Misura</button>
+    </div>
     <p id="route-hint" class="muted" role="status">L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.</p>
   </div>
   <canvas id="plan" tabindex="0" aria-label="Pianta del rilievo. Clicca per aggiungere un punto del percorso."></canvas>
 </section>
 <p id="status" role="status" hidden></p>
+<section id="measure-box" aria-label="Misure" hidden>
+  <strong>Misure</strong> <small class="muted" id="measure-hint">Clicca sulla pianta o sulla nuvola per aggiungere punti.</small>
+  <table><thead><tr><th>Punto</th><th>E</th><th>N</th><th>Quota</th><th>Tratto 3D</th><th>Orizz.</th><th>Dislivello</th></tr></thead><tbody id="measure-rows"></tbody></table>
+  <div class="row">
+    <button id="measure-break" type="button">Nuovo tratto</button>
+    <button id="measure-undo" type="button">Annulla ultimo</button>
+    <button id="measure-clear" type="button">Cancella tutto</button>
+    <button id="measure-copy" type="button">Copia tabella</button>
+    <button id="measure-csv" type="button">Scarica CSV</button>
+  </div>
+</section>
 <section id="tour" aria-label="Visita in prima persona" hidden>
   <canvas id="view" tabindex="0" aria-label="Vista a quota occhi"></canvas>
+  <canvas id="overlay" aria-hidden="true"></canvas>
   <div id="hud">
     <div id="hud-inner">
       <div class="row">
@@ -77,6 +104,7 @@
         <input id="progress" type="range" min="0" max="1000" value="0" aria-label="Posizione lungo il percorso">
         <button id="align" type="button">Guarda avanti</button>
         <button id="plan-mode" type="button">Torna in pianta</button>
+        <button class="measure-toggle" type="button" aria-pressed="false">📏 Misura</button>
       </div>
       <div class="row">
         <label for="playback-speed">Velocità Play</label><input id="playback-speed" type="range" min=".25" max="3" step=".25" value="1">
@@ -535,6 +563,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let distance = 0, yaw = 0, pitch = 0, direction = 0, motionTime = null, frame = 0, drag = null;
   let playing = false, playbackSpeed = 1;
   let chooserSequence = 0;
+  let measureMode = false, planAngle = 0, lastCamera = null, measureBreak = false;
+  const measures = [];
 
   function report(message = "") {
     element("status").textContent = message;
@@ -673,11 +703,20 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
 
   function fitPlan(width, height) {
     const [x0, y0, x1, y1] = limits;
-    const ratio = Math.min((width - 48) / Math.max(x1 - x0, 1e-6), (height - 48) / Math.max(y1 - y0, 1e-6));
+    const c = Math.cos(planAngle), s = Math.sin(planAngle);
+    const halfX = Math.max((x1 - x0) / 2, 1e-6), halfY = Math.max((y1 - y0) / 2, 1e-6);
+    const spanX = Math.abs(halfX * c) + Math.abs(halfY * s), spanY = Math.abs(halfX * s) + Math.abs(halfY * c);
+    const ratio = Math.min((width - 48) / (2 * spanX), (height - 48) / (2 * spanY));
     const centerX = (x0 + x1) / 2, centerY = (y0 + y1) / 2;
     return {
-      screen: ([x, y]) => [width / 2 + (x - centerX) * ratio, height / 2 - (y - centerY) * ratio],
-      world: (x, y) => [centerX + (x - width / 2) / ratio, centerY - (y - height / 2) / ratio],
+      screen: ([x, y]) => {
+        const dx = x - centerX, dy = y - centerY;
+        return [width / 2 + (dx * c + dy * s) * ratio, height / 2 - (-dx * s + dy * c) * ratio];
+      },
+      world: (px, py) => {
+        const rx = (px - width / 2) / ratio, ry = -(py - height / 2) / ratio;
+        return [centerX + rx * c - ry * s, centerY + rx * s + ry * c];
+      },
     };
   }
 
@@ -727,6 +766,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       context.fill();
       if (i === 0) context.fillText("Ingresso", x + 8, y - 8);
     });
+    drawMeasures(context, point => projection.screen(point));
+    drawNorth(context, width);
   }
 
   function updatePlan() {
@@ -1037,6 +1078,10 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     gl.uniform1f(u.PointScale, height * focal * 0.004 * pointSize / scale);
     gl.uniform1f(u.MaxSize, 6 * pointSize * ratio);
     gl.drawArrays(gl.POINTS, 0, cloud.points_shown);
+    lastCamera = { eye: [xyz[0], xyz[1], eyeZ], forward: [cp * cy, cp * sy, sp], right: [sy, -cy, 0],
+      up: [-sp * cy, -sp * sy, cp], focalX: focal * height / width, focalY: focal, near,
+      width: view.clientWidth, height: view.clientHeight };
+    drawTourOverlay();
     if (playing || direction) requestDraw();
   }
 
@@ -1052,7 +1097,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const bytes = new Uint8Array(pointBytes.buffer, pointBytes.byteOffset - 16, pointBytes.byteLength + 16);
     byId("cloud-points").textContent = cloud.data_file ? "" : bytesToBase64(bytes);
     for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
-    for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count"]) byId(id).hidden = true;
+    for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box"]) byId(id).hidden = true;
+    byId("measure-rows").replaceChildren();
     byId("heading").hidden = false;
     byId("load").hidden = false;
     byId("choose").hidden = true;
@@ -1125,7 +1171,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     } catch (error) { if (sequence === chooserSequence) report(error.message); }
   });
   plan.addEventListener("click", event => {
-    if (projection) addWaypoint(...projection.world(event.offsetX, event.offsetY));
+    if (!projection) return;
+    if (measureMode) addPlanMeasure(...projection.world(event.offsetX, event.offsetY));
+    else addWaypoint(...projection.world(event.offsetX, event.offsetY));
   });
   new ResizeObserver(paintPlan).observe(plan);
   new ResizeObserver(requestDraw).observe(view);
@@ -1192,10 +1240,16 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) setPlaying(false);
   });
+  let pressAt = null;
   view.addEventListener("pointerdown", event => {
+    if (event.button === 0) pressAt = { x: event.clientX, y: event.clientY, ox: event.offsetX, oy: event.offsetY };
     if (drag || event.button !== 0) return;
     view.setPointerCapture(event.pointerId);
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  view.addEventListener("pointerup", event => {
+    if (measureMode && pressAt && Math.hypot(event.clientX - pressAt.x, event.clientY - pressAt.y) < 5) pickTourMeasure(pressAt.ox, pressAt.oy);
+    pressAt = null;
   });
   view.addEventListener("pointermove", event => {
     if (!drag || drag.id !== event.pointerId) return;
@@ -1207,6 +1261,212 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     view.addEventListener(type, event => { if (drag?.id === event.pointerId) drag = null; });
   }
+
+  // ---------------- Misure e rotazione della pianta
+  function realPoint(p) {
+    return p.map((value, axis) => value * scale + (cloud.bounds[axis][0] + cloud.bounds[axis][1]) / 2);
+  }
+
+  function addMeasure(point) {
+    measures.push({ p: point, start: measureBreak || !measures.length });
+    measureBreak = false;
+    renderMeasures();
+  }
+
+  function addPlanMeasure(x, y) {
+    let best = null, bestDistance = Infinity;
+    const range = 2;
+    const ci = Math.floor(x / cellWidth), cj = Math.floor(y / cellWidth);
+    for (let i = ci - range; i <= ci + range; i++) {
+      for (let j = cj - range; j <= cj + range; j++) {
+        for (const sample of cells.get(i + "," + j) ?? []) {
+          const d = Math.hypot(sample[0] - x, sample[1] - y);
+          if (d < bestDistance) { bestDistance = d; best = sample; }
+        }
+      }
+    }
+    if (!best || bestDistance * scale > 0.6) return reportRoute("Misura: clicca sopra la nuvola visibile in pianta.");
+    const section = localSection(cells, cellWidth, x, y, scale);
+    addMeasure([x, y, section ? section[0] : best[2]]);
+  }
+
+  function pickTourMeasure(px, py) {
+    const camera = lastCamera;
+    if (!camera) return;
+    const geometry = new DataView(pointBytes.buffer, pointBytes.byteOffset, pointBytes.byteLength);
+    const [ex, ey, ez] = camera.eye, [fx, fy, fz] = camera.forward, [rx, ry, rz] = camera.right, [ux, uy, uz] = camera.up;
+    const halfW = camera.width / 2, halfH = camera.height / 2, limit = 7;
+    let best = -1, bestDepth = Infinity;
+    for (let i = 0; i < cloud.points_shown; i++) {
+      const o = i * 16;
+      const dx = geometry.getFloat32(o, true) - ex, dy = geometry.getFloat32(o + 4, true) - ey, dz = geometry.getFloat32(o + 8, true) - ez;
+      const depth = dx * fx + dy * fy + dz * fz;
+      if (depth <= camera.near || depth >= bestDepth) continue;
+      const sx = halfW + camera.focalX * (dx * rx + dy * ry + dz * rz) / depth * halfW;
+      const sy = halfH - camera.focalY * (dx * ux + dy * uy + dz * uz) / depth * halfH;
+      if (Math.abs(sx - px) <= limit && Math.abs(sy - py) <= limit) { best = i; bestDepth = depth; }
+    }
+    if (best < 0) { report("Misura: nessun punto della nuvola sotto il cursore."); return; }
+    report();
+    const o = best * 16;
+    addMeasure([geometry.getFloat32(o, true), geometry.getFloat32(o + 4, true), geometry.getFloat32(o + 8, true)]);
+  }
+
+  function measureTable() {
+    const rows = [];
+    measures.forEach((m, i) => {
+      const [e, n, q] = realPoint(m.p);
+      const row = { name: "P" + (i + 1), e, n, q, d3: null, dh: null, dz: null };
+      if (!m.start && i > 0) {
+        const [pe, pn, pq] = realPoint(measures[i - 1].p);
+        row.dh = Math.hypot(e - pe, n - pn);
+        row.dz = q - pq;
+        row.d3 = Math.hypot(row.dh, row.dz);
+      }
+      rows.push(row);
+    });
+    return rows;
+  }
+
+  function renderMeasures() {
+    const box = element("measure-box");
+    box.hidden = !measureMode && !measures.length;
+    const body = element("measure-rows");
+    body.replaceChildren();
+    const fmt = (v, d = 2) => v === null ? "" : v.toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d });
+    let total = 0;
+    for (const r of measureTable()) {
+      const tr = document.createElement("tr");
+      for (const value of [r.name, fmt(r.e), fmt(r.n), fmt(r.q), r.d3 === null ? "" : fmt(r.d3) + " m", r.dh === null ? "" : fmt(r.dh) + " m", r.dz === null ? "" : (r.dz > 0 ? "+" : "") + fmt(r.dz) + " m"]) {
+        const td = document.createElement("td");
+        td.textContent = value;
+        tr.append(td);
+      }
+      if (r.d3 !== null) total += r.d3;
+      body.append(tr);
+    }
+    element("measure-hint").textContent = measures.length
+      ? "Totale tratti: " + fmt(total) + " m. Le misure sono in metri se il rilievo è metrico."
+      : "Clicca sulla pianta o sulla nuvola per aggiungere punti.";
+    paintPlan();
+    requestDraw();
+  }
+
+  function drawMeasures(context, project) {
+    if (!measures.length) return;
+    context.save();
+    context.strokeStyle = "#5ef0ff";
+    context.fillStyle = "#5ef0ff";
+    context.lineWidth = 2;
+    context.font = "12px system-ui, sans-serif";
+    const table = measureTable();
+    measures.forEach((m, i) => {
+      const a = project(m.p);
+      if (!a) return;
+      if (!m.start && i > 0) {
+        const b = project(measures[i - 1].p);
+        if (b) {
+          context.beginPath(); context.moveTo(b[0], b[1]); context.lineTo(a[0], a[1]); context.stroke();
+          const label = table[i].d3.toLocaleString("it-IT", { maximumFractionDigits: 2 }) + " m";
+          context.fillText(label, (a[0] + b[0]) / 2 + 6, (a[1] + b[1]) / 2 - 6);
+        }
+      }
+      context.beginPath(); context.arc(a[0], a[1], 4, 0, 2 * Math.PI); context.fill();
+      context.fillText("P" + (i + 1), a[0] + 6, a[1] + 14);
+    });
+    context.restore();
+  }
+
+  function drawNorth(context, width) {
+    const x = width - 34, y = 44, length = 18;
+    const [cx, cy] = [(limits[0] + limits[2]) / 2, (limits[1] + limits[3]) / 2];
+    const a = projection.screen([cx, cy]), b = projection.screen([cx, cy + 1]);
+    const angle = Math.atan2(b[0] - a[0], a[1] - b[1]);
+    context.save();
+    context.translate(x, y);
+    context.rotate(angle);
+    context.fillStyle = "#edf4fb";
+    context.beginPath(); context.moveTo(0, -length); context.lineTo(6, 6); context.lineTo(0, 2); context.lineTo(-6, 6); context.closePath(); context.fill();
+    context.font = "bold 13px system-ui, sans-serif";
+    context.fillText("N", -4, -length - 4);
+    context.restore();
+  }
+
+  function drawTourOverlay() {
+    const overlay = element("overlay");
+    const camera = lastCamera;
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.round(view.clientWidth * ratio), hgt = Math.round(view.clientHeight * ratio);
+    if (overlay.width !== w || overlay.height !== hgt) { overlay.width = w; overlay.height = hgt; }
+    const context = overlay.getContext("2d");
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, w, hgt);
+    if (!camera || !measures.length) return;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const [ex, ey, ez] = camera.eye;
+    drawMeasures(context, p => {
+      const dx = p[0] - ex, dy = p[1] - ey, dz = p[2] - ez;
+      const depth = dx * camera.forward[0] + dy * camera.forward[1] + dz * camera.forward[2];
+      if (depth <= camera.near) return null;
+      const halfW = camera.width / 2, halfH = camera.height / 2;
+      return [halfW + camera.focalX * (dx * camera.right[0] + dy * camera.right[1] + dz * camera.right[2]) / depth * halfW,
+              halfH - camera.focalY * (dx * camera.up[0] + dy * camera.up[1] + dz * camera.up[2]) / depth * halfH];
+    });
+  }
+
+  function measureText(separator) {
+    const head = ["Punto", "E", "N", "Quota", "Tratto 3D (m)", "Orizzontale (m)", "Dislivello (m)"];
+    const f = v => v === null ? "" : v.toFixed(3);
+    return [head.join(separator), ...measureTable().map(r => [r.name, f(r.e), f(r.n), f(r.q), f(r.d3), f(r.dh), f(r.dz)].join(separator))].join("\n");
+  }
+
+  function offerFile(filename, blob) {
+    if (window.claude && typeof window.claude.use === "function") {
+      window.claude.use("downloads").then(saver => saver && saver.save({ filename, data: blob }).catch(() => {}), () => {});
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = filename;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  function setMeasureMode(on) {
+    measureMode = on;
+    for (const button of document.querySelectorAll(".measure-toggle")) {
+      button.classList.toggle("on", on);
+      button.setAttribute("aria-pressed", String(on));
+      button.textContent = on ? "📏 Misura attiva" : "📏 Misura";
+    }
+    plan.style.cursor = on ? "cell" : "";
+    renderMeasures();
+  }
+
+  function setPlanAngle(degrees) {
+    const value = ((Math.round(degrees) % 360) + 360) % 360;
+    planAngle = value * Math.PI / 180;
+    element("plan-angle").value = String(value);
+    element("plan-angle-value").textContent = value + "°";
+    background = null;
+    paintPlan();
+  }
+
+  for (const button of document.querySelectorAll(".measure-toggle")) button.addEventListener("click", () => setMeasureMode(!measureMode));
+  element("plan-angle").addEventListener("input", event => setPlanAngle(event.target.valueAsNumber));
+  element("rotate-left").addEventListener("click", () => setPlanAngle(Math.round(planAngle * 180 / Math.PI) - 90));
+  element("rotate-right").addEventListener("click", () => setPlanAngle(Math.round(planAngle * 180 / Math.PI) + 90));
+  element("measure-break").addEventListener("click", () => { measureBreak = true; });
+  element("measure-undo").addEventListener("click", () => { measures.pop(); renderMeasures(); });
+  element("measure-clear").addEventListener("click", () => { measures.length = 0; renderMeasures(); });
+  element("measure-copy").addEventListener("click", () => {
+    navigator.clipboard?.writeText(measureText("\t")).then(() => { element("measure-hint").textContent = "Tabella copiata: incollala in Excel o in un documento."; }, () => {});
+  });
+  element("measure-csv").addEventListener("click", () => {
+    if (!measures.length) return;
+    const base = (cloud?.file_name ?? "rilievo").replace(/\.[^.]+$/, "");
+    offerFile(base + "_misure.csv", new Blob(["﻿" + measureText(";")], { type: "text/csv;charset=utf-8" }));
+  });
 
   if (element("cloud-metadata").textContent.trim()) {
     try {
