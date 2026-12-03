@@ -90,6 +90,10 @@
       <button id="rotate-left" type="button" aria-label="Ruota di 90 gradi in senso antiorario">↺ 90°</button>
       <button id="rotate-right" type="button" aria-label="Ruota di 90 gradi in senso orario">↻ 90°</button>
       <button class="measure-toggle" type="button" aria-pressed="false">📏 Misura</button>
+      <button id="zoom-in" type="button" aria-label="Ingrandisci la pianta">＋</button>
+      <button id="zoom-out" type="button" aria-label="Riduci la pianta">－</button>
+      <button id="zoom-fit" type="button">Adatta</button>
+      <small class="muted">Rotella o pizzico per lo zoom, trascina per spostare la pianta.</small>
     </div>
     <p id="route-hint" class="muted" role="status">L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.</p>
   </div>
@@ -579,6 +583,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let playing = false, playbackSpeed = 1;
   let chooserSequence = 0;
   let measureMode = false, planAngle = 0, lastCamera = null, measureBreak = false;
+  let planZoom = 1, planPan = [0, 0], planDrag = null, planDragged = false;
   const measures = [];
   const datasets = [];
   let activeView = -1;   // index in datasets, or "compare"
@@ -726,6 +731,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     footprint = makeFootprint(samples, limits, scale);
     sections = new Map();
     background = null;
+    planZoom = 1; planPan = [0, 0];
   }
 
   function fitPlan(width, height) {
@@ -733,9 +739,10 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const c = Math.cos(planAngle), s = Math.sin(planAngle);
     const halfX = Math.max((x1 - x0) / 2, 1e-6), halfY = Math.max((y1 - y0) / 2, 1e-6);
     const spanX = Math.abs(halfX * c) + Math.abs(halfY * s), spanY = Math.abs(halfX * s) + Math.abs(halfY * c);
-    const ratio = Math.min((width - 48) / (2 * spanX), (height - 48) / (2 * spanY));
-    const centerX = (x0 + x1) / 2, centerY = (y0 + y1) / 2;
+    const ratio = planZoom * Math.min((width - 48) / (2 * spanX), (height - 48) / (2 * spanY));
+    const centerX = (x0 + x1) / 2 + planPan[0], centerY = (y0 + y1) / 2 + planPan[1];
     return {
+      ratio,
       screen: ([x, y]) => {
         const dx = x - centerX, dy = y - centerY;
         return [width / 2 + (dx * c + dy * s) * ratio, height / 2 - (-dx * s + dy * c) * ratio];
@@ -761,13 +768,21 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       const bitmap = context.createImageData(background.width, background.height);
       const pixels = bitmap.data;
       projection = fitPlan(width, height);
+      const dot = Math.min(4, Math.max(1, Math.round(Math.sqrt(planZoom) * ratio * 0.7)));
+      const bw = background.width, bh = background.height;
       for (const sample of samples) {
         const [x, y] = projection.screen(sample);
-        const offset = (Math.floor(y * ratio) * background.width + Math.floor(x * ratio)) * 4;
-        pixels[offset] = Math.max(88, sample[3]);
-        pixels[offset + 1] = Math.max(98, sample[4]);
-        pixels[offset + 2] = Math.max(110, sample[5]);
-        pixels[offset + 3] = 255;
+        const px = Math.floor(x * ratio), py = Math.floor(y * ratio);
+        if (px < 0 || py < 0 || px >= bw || py >= bh) continue;
+        for (let yy = py; yy < Math.min(bh, py + dot); yy++) {
+          for (let xx = px; xx < Math.min(bw, px + dot); xx++) {
+            const offset = (yy * bw + xx) * 4;
+            pixels[offset] = Math.max(88, sample[3]);
+            pixels[offset + 1] = Math.max(98, sample[4]);
+            pixels[offset + 2] = Math.max(110, sample[5]);
+            pixels[offset + 3] = 255;
+          }
+        }
       }
       context.putImageData(bitmap, 0, 0);
     }
@@ -932,6 +947,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
           const fraction = j / Math.max(1, indices.length - 1);
           return [x, y, section?.[0] ?? a[2] + fraction * (b[2] - a[2]), section?.[1] ?? null];
         });
+        leg = smoothLeg(leg, Math.max(2, Math.round(0.45 / (footprint.step * scale))));
       } else {
         const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
         const count = Math.max(1, Math.min(650, Math.ceil(length * scale / 0.18)));
@@ -950,6 +966,26 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       }
     }
     track = points.length > 1 ? points : [];
+  }
+
+  // Ammorbidisce la scaletta della griglia (media mobile, estremi fissi) anche per quote e volta.
+  function smoothLeg(leg, half) {
+    if (leg.length < 3) return leg;
+    let current = leg;
+    for (let pass = 0; pass < 3; pass++) {
+      current = current.map((point, j) => {
+        if (j === 0 || j === current.length - 1) return point;
+        const k = Math.min(half, j, current.length - 1 - j);
+        let sx = 0, sy = 0, sz = 0, sc = 0, nc = 0;
+        for (let t = j - k; t <= j + k; t++) {
+          sx += current[t][0]; sy += current[t][1]; sz += current[t][2];
+          if (current[t][3] !== null) { sc += current[t][3]; nc++; }
+        }
+        const n = 2 * k + 1;
+        return [sx / n, sy / n, sz / n, nc ? sc / nc : null];
+      });
+    }
+    return current;
   }
 
   function routeLength() {
@@ -1209,7 +1245,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     } catch (error) { if (sequence === chooserSequence) report(error.message); }
   });
   plan.addEventListener("click", event => {
-    if (!projection) return;
+    if (!projection || planDragged) { planDragged = false; return; }
     if (measureMode) addPlanMeasure(...projection.world(event.offsetX, event.offsetY));
     else addWaypoint(...projection.world(event.offsetX, event.offsetY));
   });
@@ -1505,6 +1541,49 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const base = (cloud?.file_name ?? "rilievo").replace(/\.[^.]+$/, "");
     offerFile(base + "_misure.csv", new Blob(["﻿" + measureText(";")], { type: "text/csv;charset=utf-8" }));
   });
+
+  // ---------------- Zoom e spostamento della pianta
+  function zoomPlanAt(factor, px, py) {
+    if (!projection || !samples) return;
+    const before = projection.world(px, py);
+    planZoom = Math.min(40, Math.max(1, planZoom * factor));
+    if (planZoom === 1) planPan = [0, 0];
+    background = null;
+    const width = Math.max(60, plan.clientWidth), height = Math.max(60, plan.clientHeight);
+    const after = fitPlan(width, height).world(px, py);
+    if (planZoom > 1) { planPan[0] += before[0] - after[0]; planPan[1] += before[1] - after[1]; }
+    paintPlan();
+  }
+  plan.addEventListener("wheel", event => {
+    if (!projection) return;
+    event.preventDefault();
+    zoomPlanAt(Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)), event.offsetX, event.offsetY);
+  }, { passive: false });
+  plan.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !projection) return;
+    planDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+  });
+  plan.addEventListener("pointermove", event => {
+    if (!planDrag || planDrag.id !== event.pointerId) return;
+    const dx = event.clientX - planDrag.x, dy = event.clientY - planDrag.y;
+    if (!planDrag.moved && Math.hypot(dx, dy) < 5) return;
+    if (!planDrag.moved) { planDrag.moved = true; plan.setPointerCapture(event.pointerId); }
+    const c = Math.cos(planAngle), s = Math.sin(planAngle), r = projection.ratio;
+    const rx = -dx / r, ry = dy / r;
+    planPan[0] += rx * c - ry * s; planPan[1] += rx * s + ry * c;
+    planDrag.x = event.clientX; planDrag.y = event.clientY;
+    background = null;
+    paintPlan();
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    plan.addEventListener(type, event => {
+      if (planDrag?.id === event.pointerId) { planDragged = planDrag.moved; planDrag = null; }
+    });
+  }
+  const planCenter = () => [plan.clientWidth / 2, plan.clientHeight / 2];
+  element("zoom-in").addEventListener("click", () => zoomPlanAt(1.5, ...planCenter()));
+  element("zoom-out").addEventListener("click", () => zoomPlanAt(1 / 1.5, ...planCenter()));
+  element("zoom-fit").addEventListener("click", () => { planZoom = 1; planPan = [0, 0]; background = null; paintPlan(); });
 
   // ---------------- Più rilievi: schede, confronto, chiudi
   function storeView() {
