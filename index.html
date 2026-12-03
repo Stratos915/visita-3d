@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visita 3D a quota occhi</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.45 system-ui, sans-serif; background: #101725; color: #edf4fb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; }
+  header, #setup { padding: .8rem clamp(.8rem, 3vw, 2rem); background: #182232; }
+  h1 { font-size: 1.15rem; overflow-wrap: anywhere; margin: 0; }
+  p { margin: .4rem 0; }
+  small, .muted { color: #b6c8de; }
+  button, .picker { display: inline-block; font: inherit; background: #263a52; color: inherit; border: 1px solid #546d89; border-radius: .4rem; padding: .4rem .8rem; cursor: pointer; }
+  button:disabled { opacity: .46; cursor: default; }
+  :focus-visible { outline: 2px solid #8ce2ff; outline-offset: 3px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem .85rem; }
+  input[type="number"] { width: 5.3rem; padding: .35rem; font: inherit; }
+  canvas { display: block; width: 100%; touch-action: none; }
+  #plan { height: min(60dvh, 37rem); min-height: 215px; background: #0c131d; cursor: crosshair; }
+  #view { height: 100dvh; background: #101725; cursor: grab; }
+  #view:active { cursor: grabbing; }
+  #tour { position: relative; }
+  #hud { position: absolute; inset: auto .8rem .8rem; display: flex; justify-content: center; pointer-events: none; }
+  #hud-inner { background: #182232ef; border: 1px solid #546d89; border-radius: .6rem; padding: .65rem; pointer-events: auto; }
+  #progress { min-width: 90px; width: clamp(90px, 30vw, 360px); accent-color: #8ce2ff; }
+  #tour-note { display: block; margin-top: .35rem; }
+  #status { padding: .4rem clamp(.8rem, 3vw, 2rem); }
+  #survey { margin: .55rem 0; }
+  #survey summary { cursor: pointer; color: #b6c8de; }
+  #metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .8rem; }
+  #metadata dd { margin: 0; overflow-wrap: anywhere; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .picker:has(+ input:focus-visible) { outline: 2px solid #8ce2ff; outline-offset: 3px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
+<section id="load" aria-label="Apri un rilievo">
+  <div id="setup">
+    <div id="choose">
+      <p><label for="source">Seleziona il rilievo originale <strong>.las</strong> o <strong>.laz</strong> (anche COPC).</label></p>
+      <input id="source" type="file" accept=".las,.laz,.html">
+      <p><small>Il file viene letto sul tuo computer e non viene caricato da nessuna parte (serve Internet solo per aprire la pagina).</small></p>
+    </div>
+    <p id="data-choice" hidden><label class="picker" for="data">Apri punti.bin</label><input id="data" class="visually-hidden" type="file" accept=".bin,application/octet-stream"></p>
+  </div>
+</section>
+<section id="editor" aria-label="Traccia il percorso" hidden>
+  <div id="setup-route" style="padding: .6rem clamp(.8rem, 3vw, 2rem)">
+    <p><strong>Traccia il percorso in pianta</strong></p>
+    <p>Clicca sull’ingresso e su un punto più avanti. Controlla in pianta che la linea gialla segua il passaggio.</p>
+    <details id="survey"><summary>Scheda del rilievo</summary><dl id="metadata"></dl></details>
+    <div class="row">
+      <label>Altezza occhi <input id="height" type="number" min=".1" max="4" step=".05" value="1.65"></label>
+      <label><input id="follow" type="checkbox" checked> Segui il passaggio</label>
+      <label><input id="adapt" type="checkbox" checked> Abbassati sotto la volta</label>
+      <button id="undo" type="button" disabled>Annulla ultimo punto</button>
+      <button id="enter" type="button" disabled>Entra nel rilievo</button>
+      <button id="save" type="button" disabled>Scarica HTML della visita</button>
+    </div>
+    <p id="route-hint" class="muted" role="status">L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.</p>
+  </div>
+  <canvas id="plan" tabindex="0" aria-label="Pianta del rilievo. Clicca per aggiungere un punto del percorso."></canvas>
+</section>
+<p id="status" role="status" hidden></p>
+<section id="tour" aria-label="Visita in prima persona" hidden>
+  <canvas id="view" tabindex="0" aria-label="Vista a quota occhi"></canvas>
+  <div id="hud">
+    <div id="hud-inner">
+      <div class="row">
+        <button id="playback" type="button">▶ Play</button>
+        <button id="backward" type="button" aria-label="Indietro">↓</button>
+        <button id="forward" type="button" aria-label="Avanti">↑</button>
+        <input id="progress" type="range" min="0" max="1000" value="0" aria-label="Posizione lungo il percorso">
+        <button id="align" type="button">Guarda avanti</button>
+        <button id="plan-mode" type="button">Torna in pianta</button>
+      </div>
+      <div class="row">
+        <label for="playback-speed">Velocità Play</label><input id="playback-speed" type="range" min=".25" max="3" step=".25" value="1">
+        <output id="playback-rate" for="playback-speed">1×</output>
+        <label for="point-size">Dimensione punti</label><input id="point-size" type="range" min="1" max="6" step=".5" value="2">
+        <label>Altezza occhi <input id="tour-height" type="number" min=".1" max="4" step=".05" value="1.65"></label>
+        <small id="effective-height"></small>
+      </div>
+      <small id="tour-note">↑ ↓ o W/S per camminare. Trascina per guardarti intorno.</small>
+      <small id="sample-count" hidden></small>
+    </div>
+  </div>
+</section>
+<script id="cloud-metadata" type="application/json"></script>
+<script id="cloud-points" type="application/octet-stream"></script>
+<script id="laz-wasm" type="application/octet-stream"></script>
+<script id="laz-source" src="https://cdn.jsdelivr.net/npm/laz-perf@0.0.7/lib/web/laz-perf.js"></script>
+<script id="laz-license" type="text/plain">laz-perf 0.0.7 (Apache License 2.0, copyright 2022 Rapidlasso GmbH and Hobu, Inc.) caricato da cdn.jsdelivr.net, non incluso in questo file. https://github.com/hobuinc/laz-perf</script>
+<script id="las-reader">// ASPRS LAS 1.0–1.4. LAZ and COPC are decoded sequentially with laz-perf.
+const lasRGBOffsets = new Map([[2, 20], [3, 28], [5, 28], [7, 30], [8, 30], [10, 30]]);
+const lasRecordLengths = [20, 28, 26, 34, 57, 63, 30, 36, 38, 59, 67];
+const maxPreviewPoints = 2_000_000;
+const maxInlinePoints = 1_000_000;
+const lazAllowedFormats = new Set([0, 1, 2, 3, 6, 7, 8]);
+const asText = (bytes, start, length) =>
+  new TextDecoder().decode(bytes.subarray(start, start + length)).split("\0")[0].trim();
+
+async function readLasProjection(file, header, pointOffset, minor) {
+  const vlrCount = header.getUint32(100, true);
+  const evlrCount = minor >= 4 ? header.getUint32(243, true) : 0;
+  const evlrOffset = evlrCount ? Number(header.getBigUint64(235, true)) : 0;
+  const headerSize = header.getUint16(94, true);
+  const ranges = [[headerSize, pointOffset, vlrCount, false]];
+  if (evlrCount && evlrOffset >= pointOffset && evlrOffset < file.size) {
+    ranges.push([evlrOffset, file.size, evlrCount, true]);
+  }
+  const wktNames = new Set();
+  const codes = new Set();
+  let declared = Boolean(header.getUint16(6, true) & 16);
+  let copc = false, extra = false;
+  for (const [start, end, count, extended] of ranges) {
+    const recordSize = extended ? 60 : 54;
+    let position = start;
+    for (let i = 0; i < count && position + recordSize <= end; i++) {
+      const bytes = new Uint8Array(await file.slice(position, position + recordSize).arrayBuffer());
+      const v = new DataView(bytes.buffer);
+      const user = asText(bytes, 2, 16);
+      const id = v.getUint16(18, true);
+      const length = extended ? Number(v.getBigUint64(20, true)) : v.getUint16(20, true);
+      const first = position + recordSize;
+      position = first + length;
+      if (position > end) break;
+      if (user === "copc" && id === 1) copc = true;
+      if (user === "LASF_Spec" && id === 4) extra = true;
+      if (user !== "LASF_Projection" || ![2112, 34735].includes(id)) continue;
+      declared = true;
+      if (!length || length > 1024 * 1024) continue;
+      const record = new Uint8Array(await file.slice(first, position).arrayBuffer());
+      if (id === 2112) {
+        const wkt = asText(record, 0, record.length);
+        const name = /^[A-Z0-9_]+\s*[\[(]\s*"([^"]+)"/i.exec(wkt)?.[1];
+        if (name) wktNames.add(name);
+      } else if (length >= 8) {
+        const keyData = new DataView(record.buffer);
+        const keyCount = Math.min(keyData.getUint16(6, true), Math.floor((length - 8) / 8));
+        for (let key = 0; key < keyCount; key++) {
+          const offset = 8 + 8 * key;
+          const value = keyData.getUint16(offset + 6, true);
+          if ([2048, 3072, 4096].includes(keyData.getUint16(offset, true)) &&
+              keyData.getUint16(offset + 2, true) === 0 && keyData.getUint16(offset + 4, true) === 1 &&
+              value >= 1024 && value < 32767) codes.add("EPSG:" + value);
+        }
+      }
+    }
+  }
+  let crs = { status: "absent", description: "Assente. Vista in coordinate locali." };
+  if (declared) {
+    const declaration = [...wktNames, ...codes].join(" · ");
+    crs = {
+      status: "uncertain",
+      description: (declaration ? declaration + ". " : "Dichiarazione incompleta. ") +
+        "CRS da verificare. Vista in coordinate locali.",
+    };
+  }
+  return { crs, copc, extra };
+}
+
+async function readLasHeader(file) {
+  const raw = new Uint8Array(await file.slice(0, 375).arrayBuffer());
+  if (raw.length < 227 || asText(raw, 0, 4) !== "LASF") throw Error("Il file non contiene un’intestazione LAS/LAZ valida.");
+  const v = new DataView(raw.buffer);
+  const major = v.getUint8(24), minor = v.getUint8(25);
+  if (major !== 1 || minor > 4 || raw.length < (minor >= 4 ? 375 : minor === 3 ? 235 : 227)) {
+    throw Error("Versione LAS/LAZ assente o non supportata.");
+  }
+  const offset = v.getUint32(96, true), length = v.getUint16(105, true);
+  const formatField = v.getUint8(104), format = formatField & 63;
+  const compressed = Boolean(formatField & 128);
+  const legacyCount = v.getUint32(107, true);
+  const total = minor >= 4 ? Number(v.getBigUint64(247, true)) || legacyCount : legacyCount;
+  const scale = [131, 139, 147].map(i => v.getFloat64(i, true));
+  const origins = [155, 163, 171].map(i => v.getFloat64(i, true));
+  const bounds = [179, 195, 211].map(i => [v.getFloat64(i + 8, true), v.getFloat64(i, true)]);
+  const headerSize = v.getUint16(94, true);
+  if (headerSize < (minor >= 4 ? 375 : minor === 3 ? 235 : 227) || offset < headerSize || offset > file.size ||
+      !lasRecordLengths[format] || length < lasRecordLengths[format] || (formatField & 64) ||
+      !Number.isSafeInteger(total) || scale.some(n => !Number.isFinite(n) || n <= 0) ||
+      origins.some(n => !Number.isFinite(n)) ||
+      bounds.some(([a, b]) => !Number.isFinite(a) || !Number.isFinite(b) || a > b || !Number.isFinite(b - a))) {
+    throw Error("L’intestazione LAS/LAZ contiene valori incoerenti.");
+  }
+  if (!total) throw Error("Il rilievo è vuoto.");
+  if (!compressed && total > Math.floor((file.size - offset) / length)) throw Error("Il file LAS è incompleto.");
+  if (compressed && !lazAllowedFormats.has(format)) {
+    throw Error("Questo LAZ usa un formato di punti con waveform non supportato (" + format + ").");
+  }
+  const { crs, copc, extra } = await readLasProjection(file, v, offset, minor);
+  const rgbOffset = lasRGBOffsets.get(format);
+  const attributes = ["X", "Y", "Z", "intensità", "classificazione", "numero di ritorno", "angolo di scansione"];
+  if ([1, 3, 4, 5].includes(format) || format >= 6) attributes.push("tempo GPS");
+  if (rgbOffset !== undefined) attributes.push("RGB");
+  if ([8, 10].includes(format)) attributes.push("vicino infrarosso");
+  if ([4, 5, 9, 10].includes(format)) attributes.push("waveform");
+  if (extra) attributes.push("dimensioni extra");
+  return { offset, length, format, compressed, total, scale, origins, bounds, crs, copc, rgbOffset, attributes };
+}
+
+let lazRuntime;
+
+async function readCompressedRecords(file, header, readRecord, report) {
+  if (file.size > 512 * 1024 * 1024) {
+    throw Error("Il file LAZ supera 512 MiB, il limite di questa versione per la decodifica locale.");
+  }
+  report("Apertura del file compresso…");
+  lazRuntime ??= createLazPerf({ locateFile: name => "https://cdn.jsdelivr.net/npm/laz-perf@0.0.7/lib/web/" + name });
+  const laz = await lazRuntime;
+  const ptr = laz._malloc(file.size);
+  if (!ptr) throw Error("Memoria insufficiente per aprire il file LAZ.");
+  let record = 0, reader;
+  try {
+    record = laz._malloc(header.length);
+    if (!record) throw Error("Memoria insufficiente per leggere i punti.");
+    const blockSize = 8 * 1024 * 1024;
+    for (let offset = 0; offset < file.size; offset += blockSize) {
+      const block = new Uint8Array(await file.slice(offset, offset + blockSize).arrayBuffer());
+      laz.HEAPU8.set(block, ptr + offset);
+    }
+    reader = new laz.LASZip();
+    reader.open(ptr, file.size);
+    if (reader.getCount() !== header.total || reader.getPointFormat() !== header.format ||
+        reader.getPointLength() !== header.length) throw Error("La struttura LAZ non corrisponde all’intestazione.");
+    let heap = laz.HEAPU8.buffer, view = new DataView(heap, record, header.length);
+    for (let i = 0; i < header.total; i++) {
+      reader.getPoint(record);
+      if (laz.HEAPU8.buffer !== heap) {
+        heap = laz.HEAPU8.buffer;
+        view = new DataView(heap, record, header.length);
+      }
+      readRecord(view, 0, i);
+      if ((i & 65535) === 65535) {
+        report("Lettura dei punti… " + Math.floor(100 * (i + 1) / header.total) + "%");
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+  } catch (error) {
+    throw Error(error?.message ?? "Il lettore LAZ non riesce a decodificare questo file.");
+  } finally {
+    reader?.delete();
+    if (record) laz._free(record);
+    laz._free(ptr);
+  }
+}
+
+async function readLasCloud(file, report) {
+  const header = await readLasHeader(file);
+  const { total, rgbOffset, bounds } = header;
+  const shown = Math.min(total, maxPreviewPoints);
+  const bytes = new Uint8Array(16 + shown * 16);
+  crypto.getRandomValues(bytes.subarray(0, 16));
+  const data = new DataView(bytes.buffer);
+  const rgbValues = rgbOffset === undefined ? null : new Uint16Array(shown * 3);
+  const extents = bounds.map(([low, high]) => high - low);
+  const width = Math.max(...extents) || 1;
+  const offsets = bounds.map(([low], axis) => header.origins[axis] - low - extents[axis] / 2);
+  const palette = [[52, 101, 214], [45, 181, 222], [78, 201, 145], [226, 198, 83], [255, 236, 153]];
+  let index = 0, sample = 0, maximumRGB = 0;
+  const sampleIndex = i => total === shown ? i : Math.floor((i + 0.5) * (total / shown));
+  let next = sampleIndex(0);
+
+  function readRecord(view, start, i) {
+    if (i !== next || sample >= shown) return;
+    const destination = 16 + 16 * sample;
+    let z = 0;
+    for (let axis = 0; axis < 3; axis++) {
+      const raw = view.getInt32(start + axis * 4, true);
+      const value = (raw * header.scale[axis] + offsets[axis]) / width;
+      data.setFloat32(destination + axis * 4, value, true);
+      if (axis === 2) z = value;
+    }
+    if (rgbValues) {
+      for (let channel = 0; channel < 3; channel++) {
+        const value = view.getUint16(start + rgbOffset + 2 * channel, true);
+        rgbValues[3 * sample + channel] = value;
+        maximumRGB = Math.max(maximumRGB, value);
+      }
+    } else {
+      const proportion = extents[2] ? Math.min(1, Math.max(0, z * width / extents[2] + 0.5)) : 0.5;
+      const value = proportion * (palette.length - 1);
+      const low = Math.min(palette.length - 2, Math.floor(value));
+      const weight = value - low;
+      for (let channel = 0; channel < 3; channel++) {
+        bytes[destination + 12 + channel] = Math.round(palette[low][channel] * (1 - weight) +
+          palette[low + 1][channel] * weight);
+      }
+    }
+    bytes[destination + 15] = 255;
+    sample++;
+    next = sampleIndex(sample);
+  }
+
+  if (header.compressed) {
+    await readCompressedRecords(file, header, readRecord, report);
+  } else {
+    const recordsPerBlock = Math.floor(4 * 1024 * 1024 / header.length);
+    while (sample < shown) {
+      index = next;
+      const end = Math.min(index + recordsPerBlock, total);
+      const from = header.offset + index * header.length;
+      const to = header.offset + end * header.length;
+      const view = new DataView(await file.slice(from, to).arrayBuffer());
+      while (next < end && sample < shown) readRecord(view, (next - index) * header.length, next);
+      report("Lettura dei punti… " + Math.floor(100 * sample / shown) + "%");
+    }
+  }
+  if (sample !== shown) throw Error("Il conteggio dei punti letti è incompleto.");
+  if (rgbValues) {
+    const shift = maximumRGB > 255 ? 8 : 0;
+    for (let i = 0; i < shown; i++) {
+      for (let channel = 0; channel < 3; channel++) {
+        bytes[16 + i * 16 + 12 + channel] = rgbValues[i * 3 + channel] >> shift;
+      }
+    }
+  }
+  const meta = {
+    file_name: file.name,
+    file_format: header.copc ? "COPC LAZ" : header.compressed ? "LAZ" : "LAS",
+    point_count: total, points_shown: shown, bounds, scale: width,
+    has_rgb: Boolean(rgbValues), has_intensity: true, crs: header.crs, attributes: header.attributes,
+    data_token: Array.from(bytes.subarray(0, 16), x => x.toString(16).padStart(2, "0")).join(""),
+    data_file: shown > maxInlinePoints ? "punti.bin" : null,
+  };
+  return { meta, bytes };
+}
+</script>
+<script id="tunnel-route">// Approximate the accessible corridor from the scan's horizontal footprint.
+function makeFootprint(samples, limits, scale) {
+  const [left, bottom, right, top] = limits;
+  const step = Math.max(0.08 / scale, (right - left) / 650, (top - bottom) / 650);
+  const width = Math.ceil((right - left) / step) + 7;
+  const height = Math.ceil((top - bottom) / step) + 7;
+  const x0 = left - 3 * step, y0 = bottom - 3 * step;
+  const occupied = new Uint8Array(width * height);
+  const dilated = new Uint8Array(occupied.length);
+  const open = new Uint8Array(occupied.length);
+  const clearance = new Float32Array(occupied.length);
+  const neighbors = [-width - 1, -width, -width + 1, -1, 1, width - 1, width, width + 1];
+  const grid = (x, y) => [Math.floor((x - x0) / step), Math.floor((y - y0) / step)];
+  const position = index => [x0 + ((index % width) + 0.5) * step, y0 + (Math.floor(index / width) + 0.5) * step];
+  for (const [x, y] of samples) {
+    const [col, row] = grid(x, y);
+    occupied[row * width + col] = 1;
+  }
+  for (let i = width + 1; i < occupied.length - width - 1; i++) {
+    if (!occupied[i]) continue;
+    dilated[i] = 1;
+    for (const shift of neighbors) dilated[i + shift] = 1;
+  }
+  for (let row = 1; row < height - 1; row++) {
+    for (let col = 1; col < width - 1; col++) {
+      const i = row * width + col;
+      open[i] = occupied[i] || (dilated[i] && neighbors.every(shift => dilated[i + shift])) ? 1 : 0;
+      clearance[i] = open[i] ? Infinity : 0;
+    }
+  }
+  const diagonal = Math.SQRT2;
+  for (let row = 1; row < height - 1; row++) {
+    for (let col = 1; col < width - 1; col++) {
+      const i = row * width + col;
+      clearance[i] = Math.min(clearance[i], clearance[i - 1] + 1, clearance[i - width] + 1,
+        clearance[i - width - 1] + diagonal, clearance[i - width + 1] + diagonal);
+    }
+  }
+  for (let row = height - 2; row > 0; row--) {
+    for (let col = width - 2; col > 0; col--) {
+      const i = row * width + col;
+      clearance[i] = Math.min(clearance[i], clearance[i + 1] + 1, clearance[i + width] + 1,
+        clearance[i + width - 1] + diagonal, clearance[i + width + 1] + diagonal);
+    }
+  }
+  return {grid, position, width, height, open, clearance, step};
+}
+
+function snapWaypoint(footprint, x, y, scale) {
+  const { grid, width, height, clearance, step } = footprint;
+  const [col, row] = grid(x, y);
+  const radius = Math.max(2, Math.ceil(0.40 / (step * scale)));
+  let best = -1, bestScore = Infinity;
+  for (let yy = Math.max(1, row - radius); yy <= Math.min(height - 2, row + radius); yy++) {
+    for (let xx = Math.max(1, col - radius); xx <= Math.min(width - 2, col + radius); xx++) {
+      const distance = Math.hypot(xx - col, yy - row);
+      const i = yy * width + xx;
+      if (distance > radius || clearance[i] < 1) continue;
+      const score = distance - 0.8 * Math.min(7, clearance[i]);
+      if (score < bestScore) { best = i; bestScore = score; }
+    }
+  }
+  return best;
+}
+
+class RouteQueue {
+  items = [];
+
+  push(entry) {
+    const items = this.items;
+    let i = items.length;
+    items.push(entry);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (items[parent][1] <= entry[1]) break;
+      items[i] = items[parent];
+      i = parent;
+    }
+    items[i] = entry;
+  }
+
+  pop() {
+    const items = this.items;
+    const first = items[0], last = items.pop();
+    if (!items.length) return first;
+    let i = 0;
+    while (i * 2 + 1 < items.length) {
+      let child = i * 2 + 1;
+      if (child + 1 < items.length && items[child + 1][1] < items[child][1]) child++;
+      if (items[child][1] >= last[1]) break;
+      items[i] = items[child];
+      i = child;
+    }
+    items[i] = last;
+    return first;
+  }
+}
+
+function findPassage(footprint, start, end) {
+  const { width, open, clearance } = footprint;
+  const queue = new RouteQueue();
+  const costs = new Float64Array(open.length).fill(Infinity);
+  const parents = new Int32Array(open.length).fill(-1);
+  const endX = end % width, endY = Math.floor(end / width);
+  const neighbors = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+  costs[start] = 0;
+  queue.push([start, 0, 0]);
+  while (queue.items.length) {
+    const [current, , cost] = queue.pop();
+    if (cost !== costs[current]) continue;
+    if (current === end) {
+      const path = [end];
+      while (path.at(-1) !== start) path.push(parents[path.at(-1)]);
+      return path.reverse();
+    }
+    const x = current % width, y = Math.floor(current / width);
+    for (const [dx, dy] of neighbors) {
+      const next = current + dx + dy * width;
+      if (!open[next] || (dx && dy && !(open[current + dx] && open[current + dy * width]))) continue;
+      const step = dx && dy ? Math.SQRT2 : 1;
+      const newCost = cost + step * (1 + 5 / (0.5 + clearance[next]) ** 1.5);
+      if (newCost >= costs[next]) continue;
+      parents[next] = current;
+      costs[next] = newCost;
+      queue.push([next, newCost + Math.hypot(x + dx - endX, y + dy - endY), newCost]);
+    }
+  }
+  return null;
+}
+
+function localSection(cells, cellWidth, x, y, scale) {
+  const binWidth = 0.13 / scale;
+  for (const units of [0.27, 0.42, 0.65, 0.90]) {
+    const radius = units / scale, squared = radius ** 2;
+    const elevations = [], spans = new Map();
+    for (let i = Math.floor((x - radius) / cellWidth); i <= Math.floor((x + radius) / cellWidth); i++) {
+      for (let j = Math.floor((y - radius) / cellWidth); j <= Math.floor((y + radius) / cellWidth); j++) {
+        for (const [px, py, z] of cells.get(i + "," + j) ?? []) {
+          if ((px - x) ** 2 + (py - y) ** 2 > squared) continue;
+          elevations.push(z);
+          const bin = Math.floor(px / binWidth) + "," + Math.floor(py / binWidth);
+          const span = spans.get(bin);
+          if (span) {
+            span[0] = Math.min(span[0], z);
+            span[1] = Math.max(span[1], z);
+          } else spans.set(bin, [z, z]);
+        }
+      }
+    }
+    if (elevations.length < 10) continue;
+    elevations.sort((a, b) => a - b);
+    const quantile = fraction => elevations[Math.floor((elevations.length - 1) * fraction)];
+    const floor = quantile(0.06), roof = quantile(0.94);
+    const overlapping = Array.from(spans.values()).filter(([low, high]) => (high - low) * scale > 0.32).length;
+    const ceiling = overlapping >= 2 && (roof - floor) * scale > 0.38 ? roof : null;
+    return [floor, ceiling];
+  }
+  return null;
+}
+
+function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
+  const nominal = floor + idealHeight / scale;
+  if (!adapt || ceiling === null) return nominal;
+  const clearance = Math.min(0.20 / scale, (ceiling - floor) * 0.25);
+  return Math.min(nominal, ceiling - clearance);
+}
+</script>
+<script id="point-vertex" type="x-shader/x-vertex">
+  attribute vec3 aPosition, aColor;
+  uniform vec3 uEye, uRight, uUp, uForward;
+  uniform float uFocalX, uFocalY, uDepthA, uDepthB, uPointScale, uMaxSize;
+  varying vec3 vColor;
+  void main() {
+    vec3 delta = aPosition - uEye;
+    float z = dot(delta, uForward);
+    gl_Position = vec4(uFocalX * dot(delta, uRight), uFocalY * dot(delta, uUp), uDepthA * z + uDepthB, z);
+    gl_PointSize = clamp(uPointScale / max(z, 0.000001), 1.5, uMaxSize);
+    vColor = aColor;
+  }
+</script>
+<script id="point-fragment" type="x-shader/x-fragment">
+  precision mediump float;
+  varying vec3 vColor;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    if (dot(d, d) > 0.25) discard;
+    gl_FragColor = vec4(vColor, 1.0);
+  }
+</script>
+<script id="visit-code">
+  "use strict";
+  const element = id => document.getElementById(id);
+  const plan = element("plan");
+  const view = element("view");
+  const route = [];
+  const walkingSpeed = 1.25;
+  const number = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 });
+  let cloud, pointBytes, samples, limits, cells, scale, cellWidth, pending;
+  let footprint, sections, track = [], trackError = "";
+  let background, projection, scene;
+  let editMode = true;
+  let distance = 0, yaw = 0, pitch = 0, direction = 0, motionTime = null, frame = 0, drag = null;
+  let playing = false, playbackSpeed = 1;
+  let chooserSequence = 0;
+
+  function report(message = "") {
+    element("status").textContent = message;
+    element("status").hidden = !message;
+  }
+
+  function reportRoute(message) {
+    element("route-hint").textContent = message;
+  }
+
+  function scriptText(html, id, type) {
+    const opening = '<script id="' + id + '" type="' + type + '">';
+    const start = html.indexOf(opening);
+    if (start === -1) throw Error("Scegli un HTML prodotto da PointCloud Viewer.");
+    const from = start + opening.length;
+    const end = html.indexOf("<" + "/script>", from);
+    if (end === -1) throw Error("HTML incompleto.");
+    return html.slice(from, end).trim();
+  }
+
+  function checkMetadata(meta) {
+    if (!meta || typeof meta.file_name !== "string" ||
+        !Number.isInteger(meta.points_shown) || meta.points_shown < 1 || meta.points_shown > 2_000_000 ||
+        !Number.isSafeInteger(meta.point_count) || meta.point_count < meta.points_shown ||
+        !/^[0-9a-f]{32}$/.test(meta.data_token) ||
+        !Array.isArray(meta.bounds) || meta.bounds.length !== 3 ||
+        meta.bounds.some(pair => !Array.isArray(pair) || pair.length !== 2 ||
+          !pair.every(Number.isFinite) || pair[1] < pair[0] || !Number.isFinite(pair[1] - pair[0])) ||
+        (meta.scale !== undefined && (!Number.isFinite(meta.scale) || meta.scale <= 0)) ||
+        (meta.data_file && meta.data_file !== "punti.bin")) {
+      throw Error("La scheda del rilievo non è compatibile.");
+    }
+    return meta;
+  }
+
+  function prepareVisit(meta, base64) {
+    pending = { meta: checkMetadata(meta) };
+    if (base64) {
+      installCloud(bytesFromBase64(base64));
+    } else if (pending.meta.data_file) {
+      element("data-choice").hidden = false;
+      report("Seleziona punti.bin dalla stessa cartella dell’HTML.");
+    } else {
+      throw Error("L’HTML non contiene i dati del rilievo.");
+    }
+  }
+
+  function installCloud(bytes) {
+    const { meta } = pending;
+    const token = Array.from(bytes.subarray(0, 16), n => n.toString(16).padStart(2, "0")).join("");
+    if (bytes.length !== 16 + 16 * meta.points_shown || token !== meta.data_token) {
+      throw Error("I dati non corrispondono alla scheda del rilievo.");
+    }
+    cloud = meta;
+    pointBytes = bytes.subarray(16);
+    buildPlan();
+    route.length = 0;
+    if (cloud.visit) {
+      const { points, height, follow, adapt, speed } = cloud.visit;
+      if (!Array.isArray(points) || points.length < 2 || points.length > 200 ||
+          points.some(p => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) ||
+          !Number.isFinite(height) || height < 0.1 || height > 4) {
+        throw Error("Il percorso salvato non è valido.");
+      }
+      route.push(...points);
+      element("height").value = height;
+      element("follow").checked = follow !== false;
+      element("adapt").checked = adapt !== false;
+      setPlaybackSpeed(speed);
+    }
+    element("title").textContent = cloud.file_name;
+    document.title = cloud.file_name + " · Visita 3D";
+    element("count").textContent = number.format(cloud.points_shown) + " di " +
+      number.format(cloud.point_count) + " punti";
+    element("count").hidden = false;
+    element("save").textContent = cloud.data_file ? "Scarica pacchetto della visita" : "Scarica HTML della visita";
+    const data = element("metadata");
+    data.replaceChildren();
+    const crs = cloud.crs ?? { status: "uncertain", description: "Riferimento spaziale incerto." };
+    const fields = [
+      ["Formato", cloud.file_format],
+      ["Punti visualizzati", element("count").textContent],
+      ...cloud.bounds.map(([low, high], i) => ["XYZ"[i], number.format(low) + " → " + number.format(high)]),
+      ["Colori", cloud.has_rgb ? "RGB del rilievo" : "Per quota Z"],
+      ["Intensità", cloud.has_intensity ? "Disponibile" : "Assente"],
+      ["CRS", crs.description],
+      ["Attributi", cloud.attributes?.join(", ")],
+    ];
+    for (const [label, value] of fields) {
+      if (!value) continue;
+      const term = document.createElement("dt"), definition = document.createElement("dd");
+      term.textContent = label;
+      definition.textContent = value;
+      data.append(term, definition);
+    }
+    element("sample-count").textContent = element("count").textContent + " · anteprima campionata";
+    element("sample-count").hidden = cloud.points_shown === cloud.point_count;
+    element("load").hidden = true;
+    report();
+    showEditor();
+    refreshRoute();
+    if (cloud.visit && routeLength()) enterTour();
+  }
+
+  function buildPlan() {
+    scale = cloud.scale ?? (Math.max(...cloud.bounds.map(([low, high]) => high - low)) || 1);
+    cellWidth = 0.40 / scale;
+    const geometry = new DataView(pointBytes.buffer, pointBytes.byteOffset, pointBytes.byteLength);
+    const step = Math.max(1, Math.ceil(cloud.points_shown / 260_000));
+    const collected = [];
+    const extents = [Infinity, Infinity, -Infinity, -Infinity];
+    const grid = new Map();
+    for (let i = 0; i < cloud.points_shown; i += step) {
+      const offset = i * 16;
+      const x = geometry.getFloat32(offset, true), y = geometry.getFloat32(offset + 4, true);
+      const z = geometry.getFloat32(offset + 8, true);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const point = [x, y, z, pointBytes[offset + 12], pointBytes[offset + 13], pointBytes[offset + 14]];
+      collected.push(point);
+      extents[0] = Math.min(extents[0], x);
+      extents[1] = Math.min(extents[1], y);
+      extents[2] = Math.max(extents[2], x);
+      extents[3] = Math.max(extents[3], y);
+      const key = Math.floor(x / cellWidth) + "," + Math.floor(y / cellWidth);
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(point);
+    }
+    if (!collected.length) throw Error("Nessuna coordinata valida da mostrare.");
+    samples = collected;
+    limits = extents;
+    cells = grid;
+    footprint = makeFootprint(samples, limits, scale);
+    sections = new Map();
+    background = null;
+  }
+
+  function fitPlan(width, height) {
+    const [x0, y0, x1, y1] = limits;
+    const ratio = Math.min((width - 48) / Math.max(x1 - x0, 1e-6), (height - 48) / Math.max(y1 - y0, 1e-6));
+    const centerX = (x0 + x1) / 2, centerY = (y0 + y1) / 2;
+    return {
+      screen: ([x, y]) => [width / 2 + (x - centerX) * ratio, height / 2 - (y - centerY) * ratio],
+      world: (x, y) => [centerX + (x - width / 2) / ratio, centerY - (y - height / 2) / ratio],
+    };
+  }
+
+  function paintPlan() {
+    if (!editMode || !samples || element("editor").hidden) return;
+    const width = Math.max(60, plan.clientWidth), height = Math.max(60, plan.clientHeight);
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    if (!background || plan.width !== Math.round(width * ratio) || plan.height !== Math.round(height * ratio)) {
+      plan.width = Math.round(width * ratio);
+      plan.height = Math.round(height * ratio);
+      background = document.createElement("canvas");
+      background.width = plan.width;
+      background.height = plan.height;
+      const context = background.getContext("2d");
+      const bitmap = context.createImageData(background.width, background.height);
+      const pixels = bitmap.data;
+      projection = fitPlan(width, height);
+      for (const sample of samples) {
+        const [x, y] = projection.screen(sample);
+        const offset = (Math.floor(y * ratio) * background.width + Math.floor(x * ratio)) * 4;
+        pixels[offset] = Math.max(88, sample[3]);
+        pixels[offset + 1] = Math.max(98, sample[4]);
+        pixels[offset + 2] = Math.max(110, sample[5]);
+        pixels[offset + 3] = 255;
+      }
+      context.putImageData(bitmap, 0, 0);
+    }
+    const context = plan.getContext("2d");
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, plan.width, plan.height);
+    context.drawImage(background, 0, 0);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.strokeStyle = "#ffcc67";
+    context.fillStyle = "#ffcc67";
+    context.lineWidth = 2;
+    context.beginPath();
+    track.forEach((point, i) => {
+      const [x, y] = projection.screen(point);
+      if (i === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    });
+    context.stroke();
+    route.forEach((point, i) => {
+      const [x, y] = projection.screen(point);
+      context.beginPath();
+      context.arc(x, y, i === 0 ? 6 : 4, 0, 2 * Math.PI);
+      context.fill();
+      if (i === 0) context.fillText("Ingresso", x + 8, y - 8);
+    });
+  }
+
+  function updatePlan() {
+    element("undo").disabled = route.length === 0;
+    element("enter").disabled = element("save").disabled = !routeLength();
+    paintPlan();
+  }
+
+  function refreshRoute() {
+    rebuildTrack();
+    if (trackError) reportRoute(trackError);
+    else if (routeLength()) reportRoute(number.format(routeLength() * scale) + " unità di percorso");
+    else if (route.length) reportRoute("Ingresso impostato. Aggiungi un secondo punto lungo il passaggio.");
+    else reportRoute("L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.");
+    updatePlan();
+  }
+
+  function showEditor() {
+    editMode = true;
+    setPlaying(false);
+    direction = 0;
+    motionTime = null;
+    drag = null;
+    element("heading").hidden = false;
+    element("editor").hidden = false;
+    element("tour").hidden = true;
+    updatePlan();
+  }
+
+  function addWaypoint(x, y) {
+    if (route.length >= 200) return reportRoute("Il percorso può contenere fino a 200 punti.");
+    const cell = snapWaypoint(footprint, x, y, scale);
+    if (cell < 0) return reportRoute("Clicca al centro della nuvola visibile in pianta.");
+    if (element("follow").checked) [x, y] = footprint.position(cell);
+    const section = localSection(cells, cellWidth, x, y, scale);
+    if (!section) return reportRoute("Troppi pochi punti in questa zona. Scegli un punto più avanti.");
+    const last = route.at(-1);
+    if (last && Math.hypot(x - last[0], y - last[1]) * scale < 0.08) {
+      return reportRoute("Scegli un punto più distante lungo il passaggio.");
+    }
+    route.push([x, y, section[0]]);
+    refreshRoute();
+  }
+
+  function bytesFromBase64(data) {
+    const raw = atob(data);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  function bytesToBase64(bytes) {
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 49152) {
+      chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 49152))));
+    }
+    return chunks.join("");
+  }
+
+  function storeZip(entries) {
+    const table = Uint32Array.from({ length: 256 }, (_, value) => {
+      for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+      return value >>> 0;
+    });
+    const encoder = new TextEncoder();
+    const contents = [], directory = [];
+    let offset = 0, directoryLength = 0;
+    for (const [filename, body] of entries) {
+      const name = encoder.encode(filename);
+      let checksum = 0xffffffff;
+      for (const byte of body) checksum = (checksum >>> 8) ^ table[(checksum ^ byte) & 255];
+      checksum = (checksum ^ 0xffffffff) >>> 0;
+
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(12, 33, true);
+      local.setUint32(14, checksum, true);
+      local.setUint32(18, body.length, true);
+      local.setUint32(22, body.length, true);
+      local.setUint16(26, name.length, true);
+      contents.push(local.buffer, name, body);
+
+      const central = new DataView(new ArrayBuffer(46));
+      central.setUint32(0, 0x02014b50, true);
+      central.setUint16(4, 20, true);
+      central.setUint16(6, 20, true);
+      central.setUint16(14, 33, true);
+      central.setUint32(16, checksum, true);
+      central.setUint32(20, body.length, true);
+      central.setUint32(24, body.length, true);
+      central.setUint16(28, name.length, true);
+      central.setUint32(42, offset, true);
+      directory.push(central.buffer, name);
+      offset += local.byteLength + name.length + body.length;
+      directoryLength += central.byteLength + name.length;
+    }
+
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entries.length, true);
+    end.setUint16(10, entries.length, true);
+    end.setUint32(12, directoryLength, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...contents, ...directory, end.buffer], { type: "application/zip" });
+  }
+
+  function rebuildTrack() {
+    track = [];
+    trackError = "";
+    if (route.length < 2) return;
+    const follow = element("follow").checked;
+    const keyAt = ([x, y]) => {
+      const [col, row] = footprint.grid(x, y);
+      const i = row * footprint.width + col;
+      return col > 0 && col < footprint.width - 1 && row > 0 && row < footprint.height - 1 && footprint.open[i]
+        ? i : snapWaypoint(footprint, x, y, scale);
+    };
+    const points = [];
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1], b = route[i];
+      let leg;
+      if (follow) {
+        const from = keyAt(a), to = keyAt(b);
+        const indices = from >= 0 && to >= 0 ? findPassage(footprint, from, to) : null;
+        if (!indices) {
+          trackError = "Il tratto " + i + " non segue una zona continua della scansione. Annulla l’ultimo punto o disattiva Segui il passaggio.";
+          return;
+        }
+        leg = indices.map((cell, j) => {
+          const [x, y] = footprint.position(cell);
+          if (!sections.has(cell)) sections.set(cell, localSection(cells, cellWidth, x, y, scale));
+          const section = sections.get(cell);
+          const fraction = j / Math.max(1, indices.length - 1);
+          return [x, y, section?.[0] ?? a[2] + fraction * (b[2] - a[2]), section?.[1] ?? null];
+        });
+      } else {
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const count = Math.max(1, Math.min(650, Math.ceil(length * scale / 0.18)));
+        leg = Array.from({length: count + 1}, (_, j) => {
+          const ratio = j / count;
+          const [x, y, z] = a.map((value, axis) => value + ratio * (b[axis] - value));
+          const section = localSection(cells, cellWidth, x, y, scale);
+          return [x, y, section?.[0] ?? z, section?.[1] ?? null];
+        });
+      }
+      for (const point of leg) {
+        const previous = points.at(-1);
+        const step = previous ? Math.hypot(point[0] - previous[0], point[1] - previous[1]) : 0;
+        if (previous && !step) continue;
+        points.push([...point, (previous?.[4] ?? 0) + step]);
+      }
+    }
+    track = points.length > 1 ? points : [];
+  }
+
+  function routeLength() {
+    return track.at(-1)?.[4] ?? 0;
+  }
+
+  function sectionAt(travelled) {
+    const d = Math.min(routeLength(), Math.max(0, travelled));
+    let low = 0, high = track.length - 1;
+    while (high - low > 1) {
+      const pivot = (low + high) >> 1;
+      if (d >= track[pivot][4]) low = pivot;
+      else high = pivot;
+    }
+    const a = track[low], b = track[high];
+    const part = (d - a[4]) / (b[4] - a[4]);
+    const xyz = a.slice(0, 3).map((value, axis) => value + part * (b[axis] - value));
+    let ceiling = a[3] === null || b[3] === null ? a[3] ?? b[3] : a[3] + part * (b[3] - a[3]);
+    if (ceiling !== null && (ceiling - xyz[2]) * scale < 0.30) ceiling = null;
+    return {xyz, ceiling};
+  }
+
+  function positionAt(travelled) {
+    const section = sectionAt(travelled);
+    const before = sectionAt(travelled - 0.35 / scale).xyz;
+    const ahead = sectionAt(travelled + 0.65 / scale).xyz;
+    return {...section, heading: Math.atan2(ahead[1] - before[1], ahead[0] - before[0])};
+  }
+
+  function setupScene() {
+    const gl = view.getContext("webgl", { alpha: false, antialias: false });
+    if (!gl) throw Error("WebGL non è disponibile in questo browser.");
+    const program = gl.createProgram();
+    for (const [id, type] of [["point-vertex", gl.VERTEX_SHADER], ["point-fragment", gl.FRAGMENT_SHADER]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, element(id).textContent);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, pointBytes, gl.STATIC_DRAW);
+    if (gl.getError() !== gl.NO_ERROR) throw Error("Il browser non è riuscito a caricare i punti.");
+    for (const [name, type, normal, offset] of [["aPosition", gl.FLOAT, false, 0], ["aColor", gl.UNSIGNED_BYTE, true, 12]]) {
+      const location = gl.getAttribLocation(program, name);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, 3, type, normal, 16, offset);
+    }
+    const names = ["Eye", "Right", "Up", "Forward", "FocalX", "FocalY", "DepthA", "DepthB", "PointScale", "MaxSize"];
+    const uniforms = Object.fromEntries(names.map(name => [name, gl.getUniformLocation(program, "u" + name)]));
+    gl.clearColor(0.055, 0.079, 0.12, 1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    return { gl, uniforms };
+  }
+
+  function eyeHeight() {
+    const value = element("height").valueAsNumber;
+    return Number.isFinite(value) ? Math.min(4, Math.max(0.1, value)) : 1.65;
+  }
+
+  function enterTour() {
+    if (!routeLength()) return;
+    try { scene ??= setupScene(); }
+    catch (error) { report(error.message); return; }
+    editMode = false;
+    element("heading").hidden = true;
+    element("editor").hidden = true;
+    element("tour").hidden = false;
+    setPlaying(false);
+    distance = 0;
+    yaw = pitch = 0;
+    element("tour-height").value = String(eyeHeight());
+    report();
+    view.focus({ preventScroll: true });
+    requestDraw();
+  }
+
+  function requestDraw() {
+    if (!frame && !editMode) frame = requestAnimationFrame(draw);
+  }
+
+  function setPlaybackSpeed(speed) {
+    playbackSpeed = Number.isFinite(speed) ? Math.min(3, Math.max(0.25, speed)) : 1;
+    element("playback-speed").value = String(playbackSpeed);
+    element("playback-rate").textContent = number.format(playbackSpeed) + "×";
+  }
+
+  function setPlaying(next) {
+    if (playing === next) return;
+    playing = next;
+    motionTime = null;
+    element("playback").textContent = playing ? "⏸ Pausa" : "▶ Play";
+    if (playing) requestDraw();
+  }
+
+  function togglePlayback() {
+    if (editMode || !routeLength()) return;
+    if (!playing && distance >= routeLength()) distance = 0;
+    direction = 0;
+    setPlaying(!playing);
+  }
+
+  function draw(time) {
+    frame = 0;
+    if (editMode) return;
+    const total = routeLength();
+    const movement = playing ? playbackSpeed : direction;
+    if (movement && motionTime !== null) {
+      const seconds = Math.min(playing ? 0.25 : 0.05, Math.max(0, (time - motionTime) / 1000));
+      distance = Math.min(total, Math.max(0, distance + movement * seconds * walkingSpeed / scale));
+    }
+    if (playing && distance >= total) setPlaying(false);
+    motionTime = playing || direction ? time : null;
+    const progress = element("progress");
+    progress.value = String(Math.round(distance / total * 1000));
+    progress.setAttribute("aria-valuetext", number.format(distance * scale) + " unità dall’ingresso");
+
+    const { xyz, heading, ceiling } = positionAt(distance);
+    const preferred = eyeHeight();
+    const eyeZ = cameraElevation(xyz[2], ceiling, preferred, scale, element("adapt").checked);
+    const actualHeight = (eyeZ - xyz[2]) * scale;
+    const heightLabel = actualHeight < preferred - 0.01
+      ? "Abbassata a " + number.format(actualHeight) : "";
+    if (element("effective-height").textContent !== heightLabel) element("effective-height").textContent = heightLabel;
+    const azimuth = heading + yaw;
+    const cy = Math.cos(azimuth), sy = Math.sin(azimuth);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const { gl, uniforms: u } = scene;
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    const width = Math.max(1, Math.round(view.clientWidth * ratio));
+    const height = Math.max(1, Math.round(view.clientHeight * ratio));
+    if (view.width !== width || view.height !== height) {
+      view.width = width;
+      view.height = height;
+    }
+    const focal = 1 / Math.tan(Math.PI / 5.5);
+    const near = 0.035 / scale, far = Math.max(4, near * 100);
+    gl.viewport(0, 0, width, height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform3f(u.Eye, xyz[0], xyz[1], eyeZ);
+    gl.uniform3f(u.Forward, cp * cy, cp * sy, sp);
+    gl.uniform3f(u.Right, sy, -cy, 0);
+    gl.uniform3f(u.Up, -sp * cy, -sp * sy, cp);
+    gl.uniform1f(u.FocalX, focal * height / width);
+    gl.uniform1f(u.FocalY, focal);
+    gl.uniform1f(u.DepthA, (far + near) / (far - near));
+    gl.uniform1f(u.DepthB, (-2 * far * near) / (far - near));
+    const pointSize = element("point-size").valueAsNumber;
+    gl.uniform1f(u.PointScale, height * focal * 0.004 * pointSize / scale);
+    gl.uniform1f(u.MaxSize, 6 * pointSize * ratio);
+    gl.drawArrays(gl.POINTS, 0, cloud.points_shown);
+    if (playing || direction) requestDraw();
+  }
+
+  function saveVisit() {
+    if (!cloud || !routeLength()) return;
+    const copy = document.documentElement.cloneNode(true);
+    const byId = id => copy.querySelector("#" + id);
+    const visitOptions = {
+      points: route, height: eyeHeight(), follow: element("follow").checked,
+      adapt: element("adapt").checked, speed: playbackSpeed,
+    };
+    byId("cloud-metadata").textContent = JSON.stringify({...cloud, visit: visitOptions}).replace(/</g, "\\u003c");
+    const bytes = new Uint8Array(pointBytes.buffer, pointBytes.byteOffset - 16, pointBytes.byteLength + 16);
+    byId("cloud-points").textContent = cloud.data_file ? "" : bytesToBase64(bytes);
+    for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
+    for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count"]) byId(id).hidden = true;
+    byId("heading").hidden = false;
+    byId("load").hidden = false;
+    byId("choose").hidden = true;
+    byId("title").textContent = "Visita 3D";
+    byId("status").textContent = "";
+    const visit = "<!doctype html>\n" + copy.outerHTML;
+    const baseName = cloud.file_name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 70) || "rilievo";
+    const packageFile = cloud.data_file
+      ? storeZip([["visita_3D.html", new TextEncoder().encode(visit)], [cloud.data_file, bytes]])
+      : new Blob([visit], { type: "text/html;charset=utf-8" });
+    const filename = baseName + "_visita_3D" + (cloud.data_file ? ".zip" : ".html");
+    const done = () => { if (cloud.data_file) report("Estrai lo ZIP e apri visita_3D.html. Quando richiesto, seleziona punti.bin."); };
+    if (window.claude && typeof window.claude.use === "function") {
+      // Pagina pubblicata su claude.ai: il file si consegna con la funzione downloads.
+      window.claude.use("downloads").then(saver => {
+        if (!saver) { report("Il salvataggio non è disponibile in questa vista."); return; }
+        return saver.save({ filename, data: packageFile }).then(done, error => {
+          if (error && error.code === "declined") return;
+          report("Salvataggio non riuscito" + (error && error.message ? ": " + error.message : "."));
+        });
+      }, () => report("Il salvataggio non è disponibile in questa vista."));
+      return;
+    }
+    const url = URL.createObjectURL(packageFile);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    done();
+  }
+
+  element("source").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    const sequence = ++chooserSequence;
+    pending = null;
+    element("data-choice").hidden = true;
+    event.target.disabled = true;
+    report("Lettura del rilievo…");
+    try {
+      if (/\.la[sz]$/i.test(file.name)) {
+        const { meta, bytes } = await readLasCloud(file, report);
+        pending = { meta: checkMetadata(meta) };
+        installCloud(bytes);
+      } else {
+        const html = await file.text();
+        if (sequence !== chooserSequence) return;
+        prepareVisit(JSON.parse(scriptText(html, "cloud-metadata", "application/json")),
+          scriptText(html, "cloud-points", "application/octet-stream"));
+      }
+    } catch (error) {
+      if (sequence === chooserSequence) report(error.message || "Il rilievo non è leggibile.");
+    } finally {
+      event.target.disabled = false;
+    }
+  });
+  element("data").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || !pending) return;
+    const sequence = ++chooserSequence;
+    try {
+      if (file.size !== 16 + 16 * pending.meta.points_shown) throw Error("La dimensione di punti.bin non corrisponde al rilievo.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (sequence === chooserSequence) installCloud(bytes);
+    } catch (error) { if (sequence === chooserSequence) report(error.message); }
+  });
+  plan.addEventListener("click", event => {
+    if (projection) addWaypoint(...projection.world(event.offsetX, event.offsetY));
+  });
+  new ResizeObserver(paintPlan).observe(plan);
+  new ResizeObserver(requestDraw).observe(view);
+  element("follow").addEventListener("change", refreshRoute);
+  element("tour-height").addEventListener("input", event => {
+    if (event.target.validity.valid && Number.isFinite(event.target.valueAsNumber)) {
+      element("height").value = event.target.value;
+      requestDraw();
+    }
+  });
+  element("undo").addEventListener("click", () => { route.pop(); report(); refreshRoute(); });
+  element("enter").addEventListener("click", enterTour);
+  element("plan-mode").addEventListener("click", showEditor);
+  element("save").addEventListener("click", saveVisit);
+  element("playback").addEventListener("click", togglePlayback);
+  element("playback-speed").addEventListener("input", event => setPlaybackSpeed(event.target.valueAsNumber));
+  element("align").addEventListener("click", () => { yaw = pitch = 0; requestDraw(); });
+  element("point-size").addEventListener("input", requestDraw);
+  element("progress").addEventListener("input", event => {
+    distance = routeLength() * Number(event.target.value) / 1000;
+    requestDraw();
+  });
+  for (const [id, sign] of [["forward", 1], ["backward", -1]]) {
+    const button = element(id);
+    button.addEventListener("pointerdown", event => {
+      button.setPointerCapture(event.pointerId);
+      setPlaying(false);
+      direction = sign;
+      requestDraw();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      button.addEventListener(type, () => { direction = 0; motionTime = null; });
+    }
+    button.addEventListener("click", () => {
+      setPlaying(false);
+      distance = Math.min(routeLength(), Math.max(0, distance + sign * 0.2 / scale));
+      requestDraw();
+    });
+  }
+  function movementKey(key) {
+    if (key === "arrowup" || key === "w") return 1;
+    if (key === "arrowdown" || key === "s") return -1;
+    return 0;
+  }
+  window.addEventListener("keydown", event => {
+    if (editMode || event.target === element("progress") || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.code === "Space" && event.target === view) {
+      event.preventDefault();
+      if (!event.repeat) togglePlayback();
+      return;
+    }
+    const sign = movementKey(event.key.toLowerCase());
+    if (!sign) return;
+    setPlaying(false);
+    if (!event.repeat) distance = Math.min(routeLength(), Math.max(0, distance + sign * 0.12 / scale));
+    direction = sign;
+    event.preventDefault();
+    requestDraw();
+  });
+  window.addEventListener("keyup", event => {
+    if (direction && movementKey(event.key.toLowerCase()) === direction) { direction = 0; motionTime = null; }
+  });
+  window.addEventListener("blur", () => { direction = 0; motionTime = null; });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) setPlaying(false);
+  });
+  view.addEventListener("pointerdown", event => {
+    if (drag || event.button !== 0) return;
+    view.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  view.addEventListener("pointermove", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    yaw -= (event.clientX - drag.x) * 0.006;
+    pitch = Math.max(-1.48, Math.min(1.48, pitch + (event.clientY - drag.y) * 0.006));
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    requestDraw();
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    view.addEventListener(type, event => { if (drag?.id === event.pointerId) drag = null; });
+  }
+
+  if (element("cloud-metadata").textContent.trim()) {
+    try {
+      prepareVisit(JSON.parse(element("cloud-metadata").textContent), element("cloud-points").textContent.trim());
+    } catch (error) { report(error.message); }
+  }
+</script>
+</body>
+</html>
