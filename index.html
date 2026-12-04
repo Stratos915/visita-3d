@@ -46,6 +46,12 @@
   #measure-box .row { gap: .35rem .5rem; }
   #measure-box button { padding: .2rem .55rem; font-size: .85rem; }
   button.on { background: #1f6f8b; border-color: #8ce2ff; }
+  #map-box { margin: .5rem 0 0; }
+  #map-box summary { cursor: pointer; color: #b6c8de; }
+  #map-box .map-grid { display: grid; gap: .45rem; margin-top: .45rem; }
+  #map-box select, #map-box input { font: inherit; }
+  #map-box input[type="text"] { padding: .3rem; }
+  #map-info { margin: 0; }
   #export-menu { position: relative; }
   #export-menu summary { list-style: none; }
   #export-menu summary::-webkit-details-marker { display: none; }
@@ -118,6 +124,50 @@
       <button id="zoom-fit" type="button">Adatta</button>
       <small class="muted">Rotella o pizzico per lo zoom, trascina per spostare la pianta.</small>
     </div>
+    <details id="map-box">
+      <summary>🗺 Mappa di sfondo</summary>
+      <div class="map-grid">
+        <div class="row">
+          <label>Sfondo <select id="map-base">
+            <option value="none">Nessuna</option>
+            <option value="osm">OpenStreetMap</option>
+            <option value="topo">OpenTopoMap</option>
+            <option value="sat">Satellite (Esri)</option>
+          </select></label>
+          <label>Sistema di coordinate del rilievo <select id="map-crs">
+            <option value="">— scegli —</option>
+            <option value="32632">UTM 32N · Italia ovest (EPSG:32632)</option>
+            <option value="32633">UTM 33N · Italia est (EPSG:32633)</option>
+            <option value="32634">UTM 34N · Grecia ovest (EPSG:32634)</option>
+            <option value="32635">UTM 35N · Grecia est, Rodi (EPSG:32635)</option>
+            <option value="2100">GGRS87 / Greek Grid (EPSG:2100)</option>
+            <option value="3003">Gauss-Boaga fuso Ovest (EPSG:3003)</option>
+            <option value="3004">Gauss-Boaga fuso Est (EPSG:3004)</option>
+            <option value="other">Altro codice EPSG…</option>
+            <option value="local">Coordinate locali (posiziono a mano)</option>
+          </select></label>
+        </div>
+        <div id="map-other" class="row" hidden>
+          <label>EPSG <input id="map-epsg" type="number" min="1024" max="999999"></label>
+          <button id="map-epsg-load" type="button">Cerca</button>
+          <input id="map-proj4" type="text" size="38" placeholder="oppure incolla la definizione proj4">
+          <button id="map-proj4-use" type="button">Usa</button>
+        </div>
+        <div class="row">
+          <label>Punto noto dell’ingresso (lat, lon) <input id="map-known" type="text" size="22" placeholder="36.4434, 28.2251"></label>
+          <button id="map-check" type="button">Calcola scostamento</button>
+          <button id="map-apply" type="button">Sposta il rilievo sul punto noto</button>
+        </div>
+        <div class="row">
+          <label><input id="map-align" type="checkbox"> Allinea a mano (trascina il rilievo sulla mappa)</label>
+          <label>Rotazione rilievo <input id="map-rot" type="number" step="0.5" value="0"> °</label>
+          <label>Trasparenza mappa <input id="map-opacity" type="range" min="0.2" max="1" step="0.1" value="0.8"></label>
+          <button id="map-reset" type="button">Azzera correzione</button>
+        </div>
+        <p id="map-info" role="status"></p>
+        <small class="muted">Precisione indicativa: GPS del telefono ±5–10 m, mappe di sfondo ±1–5 m, conversione tra sistemi (GGRS87, Gauss-Boaga) ±1–2 m. Con un punto noto lo scostamento si misura invece di stimarlo.</small>
+      </div>
+    </details>
     <p id="route-hint" class="muted" role="status">L’altezza è in metri se il rilievo è metrico. Fondo e volta sono stimati dai punti.</p>
   </div>
   <canvas id="plan" tabindex="0" aria-label="Pianta del rilievo. Clicca per aggiungere un punto del percorso."></canvas>
@@ -721,6 +771,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     showEditor();
     refreshRoute();
     renderMeasures();
+    geoOnCloud();
     if (cloud.visit && routeLength()) enterTour();
   }
 
@@ -812,6 +863,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const context = plan.getContext("2d");
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, plan.width, plan.height);
+    drawMapTiles(context, ratio, width, height);
+    context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(background, 0, 0);
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.strokeStyle = "#ffcc67";
@@ -833,6 +886,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     });
     drawMeasures(context, point => projection.screen(point));
     drawNorth(context, width);
+    drawMapCredit(context, height);
   }
 
   function updatePlan() {
@@ -1594,7 +1648,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     if (!planDrag.moved) { planDrag.moved = true; plan.setPointerCapture(event.pointerId); }
     const c = Math.cos(planAngle), s = Math.sin(planAngle), r = projection.ratio;
     const rx = -dx / r, ry = dy / r;
-    planPan[0] += rx * c - ry * s; planPan[1] += rx * s + ry * c;
+    const wx = rx * c - ry * s, wy = rx * s + ry * c;
+    planPan[0] += wx; planPan[1] += wy;
+    if (geo.align && geo.convert) moveSurveyOnMap(-wx, -wy);
     planDrag.x = event.clientX; planDrag.y = event.clientY;
     background = null;
     paintPlan();
@@ -1822,6 +1878,280 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     installCloud(applyTint(compareCache));
     restoreView(compareState);
     renderTabs();
+  });
+
+  // ---------------- Mappa di sfondo e posizione del rilievo
+  const tileSources = {
+    osm: { max: 19, credit: "© OpenStreetMap contributors",
+      url: (z, x, y) => "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png" },
+    topo: { max: 17, credit: "© OpenStreetMap contributors, SRTM · © OpenTopoMap (CC-BY-SA)",
+      url: (z, x, y) => "https://" + "abc"[(x + y) % 3] + ".tile.opentopomap.org/" + z + "/" + x + "/" + y + ".png" },
+    sat: { max: 19, credit: "Tiles © Esri — Esri, Maxar, Earthstar Geographics, GIS User Community",
+      url: (z, x, y) => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/" + z + "/" + y + "/" + x },
+  };
+  const utm = zone => "+proj=utm +zone=" + zone + " +datum=WGS84 +units=m +no_defs";
+  const knownCrs = {
+    32632: utm(32), 32633: utm(33), 32634: utm(34), 32635: utm(35),
+    2100: "+proj=tmerc +lat_0=0 +lon_0=24 +k=0.9996 +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=-199.87,74.79,246.62,0,0,0,0 +units=m +no_defs",
+    3003: "+proj=tmerc +lat_0=0 +lon_0=9 +k=0.9996 +x_0=1500000 +y_0=0 +ellps=intl +towgs84=-104.1,-49.1,-9.9,0.971,-2.917,0.714,-11.68 +units=m +no_defs",
+    3004: "+proj=tmerc +lat_0=0 +lon_0=15 +k=0.9996 +x_0=2520000 +y_0=0 +ellps=intl +towgs84=-104.1,-49.1,-9.9,0.971,-2.917,0.714,-11.68 +units=m +no_defs",
+  };
+  const geo = { base: "none", convert: null, d: [0, 0], d0: [0, 0], rot: 0, opacity: 0.8, align: false, check: "" };
+  const tileCache = new Map();
+  let proj4Loading = null, tileFrame = 0;
+  const radians = degrees => degrees * Math.PI / 180;
+  const rotate = ([x, y], angle) => [x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle)];
+  const geoCenter = () => [0, 1].map(axis => (cloud.bounds[axis][0] + cloud.bounds[axis][1]) / 2);
+  const compass = (dx, dy) => ["N", "NE", "E", "SE", "S", "SO", "O", "NO"][Math.round((Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 / 45) % 8];
+
+  function loadProj4() {
+    if (window.proj4) return Promise.resolve(window.proj4);
+    proj4Loading ??= new Promise((resolve, reject) => {
+      const tag = document.createElement("script");
+      tag.id = "proj4-source";
+      tag.src = "https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js";
+      tag.onload = () => resolve(window.proj4);
+      tag.onerror = () => { proj4Loading = null; tag.remove(); reject(Error("Libreria delle coordinate non caricata (serve Internet).")); };
+      document.head.append(tag);
+    });
+    return proj4Loading;
+  }
+
+  async function setCrs(definition) {
+    try {
+      const proj4 = await loadProj4();
+      const convert = proj4("WGS84", definition);
+      if (cloud && !convert.inverse(geoCenter()).every(Number.isFinite)) throw Error();
+      geo.convert = convert;
+    } catch (error) {
+      geo.convert = null;
+      element("map-info").textContent = error.message || "Definizione proj4 non valida.";
+      return false;
+    }
+    background = null;
+    paintPlan();
+    updateGeoInfo();
+    return true;
+  }
+
+  async function ensureCrs() {
+    if (geo.convert) return true;
+    const choice = element("map-crs").value;
+    if (knownCrs[choice]) return setCrs(knownCrs[choice]);
+    element("map-info").textContent = "Scegli il sistema di coordinate del rilievo.";
+    return false;
+  }
+
+  function surveyToCrs(n) {
+    const c = geoCenter(), r = rotate([n[0] * scale, n[1] * scale], radians(geo.rot));
+    return [c[0] + geo.d[0] + r[0], c[1] + geo.d[1] + r[1]];
+  }
+
+  function crsToSurvey(point) {
+    const c = geoCenter(), r = rotate([point[0] - c[0] - geo.d[0], point[1] - c[1] - geo.d[1]], -radians(geo.rot));
+    return [r[0] / scale, r[1] / scale];
+  }
+
+  const lonLatOf = n => geo.convert.inverse(surveyToCrs(n));
+  const screenOfLonLat = lonLat => projection.screen(crsToSurvey(geo.convert.forward(lonLat)));
+
+  function tileImage(source, z, x, y) {
+    const key = geo.base + "/" + z + "/" + x + "/" + y;
+    let image = tileCache.get(key);
+    if (!image) {
+      image = new Image();
+      image.onload = () => {
+        if (!tileFrame) tileFrame = requestAnimationFrame(() => { tileFrame = 0; paintPlan(); });
+      };
+      image.src = source.url(z, x, y);
+      tileCache.set(key, image);
+      if (tileCache.size > 500) tileCache.delete(tileCache.keys().next().value);
+    }
+    return image;
+  }
+
+  function drawMapTiles(context, ratio, width, height) {
+    if (geo.base === "none" || !geo.convert || !projection) return;
+    const source = tileSources[geo.base];
+    let corners;
+    try { corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([x, y]) => lonLatOf(projection.world(x, y))); }
+    catch (error) { return; }
+    if (corners.some(c => !c.every(Number.isFinite) || Math.abs(c[1]) > 85 || Math.abs(c[0]) > 180)) return;
+    const latitude = corners.reduce((sum, c) => sum + c[1], 0) / 4;
+    const metres = scale / projection.ratio / ratio;
+    let z = Math.max(1, Math.min(source.max, Math.round(Math.log2(156543.03 * Math.cos(radians(latitude)) / metres))));
+    let range, n;
+    for (;;) {
+      n = 2 ** z;
+      const xs = corners.map(c => (c[0] + 180) / 360 * n);
+      const ys = corners.map(c => (1 - Math.log(Math.tan(radians(c[1])) + 1 / Math.cos(radians(c[1]))) / Math.PI) / 2 * n);
+      range = [Math.floor(Math.min(...xs)), Math.floor(Math.max(...xs)),
+        Math.max(0, Math.floor(Math.min(...ys))), Math.min(n - 1, Math.floor(Math.max(...ys)))];
+      if ((range[1] - range[0] + 1) * (range[3] - range[2] + 1) <= 80 || z <= 1) break;
+      z--;
+    }
+    const corner = (x, y) => screenOfLonLat([x / n * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI]);
+    context.save();
+    context.globalAlpha = geo.opacity;
+    for (let x = range[0]; x <= range[1]; x++) {
+      for (let y = range[2]; y <= range[3]; y++) {
+        const image = tileImage(source, z, ((x % n) + n) % n, y);
+        if (!image.complete || !image.naturalWidth) continue;
+        const p0 = corner(x, y), p1 = corner(x + 1, y), p2 = corner(x, y + 1);
+        context.setTransform(ratio * (p1[0] - p0[0]) / 256, ratio * (p1[1] - p0[1]) / 256,
+          ratio * (p2[0] - p0[0]) / 256, ratio * (p2[1] - p0[1]) / 256, ratio * p0[0], ratio * p0[1]);
+        context.drawImage(image, 0, 0, image.naturalWidth, image.naturalHeight, -0.3, -0.3, 256.6, 256.6);
+      }
+    }
+    context.restore();
+  }
+
+  function drawMapCredit(context, height) {
+    if (geo.base === "none" || !geo.convert) return;
+    const text = tileSources[geo.base].credit;
+    context.save();
+    context.font = "11px system-ui, sans-serif";
+    context.fillStyle = "#101725d0";
+    context.fillRect(4, height - 20, context.measureText(text).width + 10, 16);
+    context.fillStyle = "#edf4fb";
+    context.fillText(text, 9, height - 8);
+    context.restore();
+  }
+
+  function updateGeoInfo() {
+    if (!element("map-info")) return;
+    const parts = [];
+    if (!geo.convert) {
+      parts.push(element("map-crs").value === "local"
+        ? "Scrivi le coordinate dell’ingresso (da Google Maps) e premi «Sposta il rilievo sul punto noto»."
+        : "Scegli il sistema di coordinate del rilievo.");
+    } else {
+      const shift = [geo.d[0] - geo.d0[0], geo.d[1] - geo.d0[1]], size = Math.hypot(...shift);
+      parts.push(size < 0.005 && !geo.rot ? "Nessuna correzione applicata."
+        : "Correzione applicata: " + number.format(size) + " m verso " + compass(...shift) + " · rotazione " + number.format(geo.rot) + "°.");
+    }
+    if (geo.check) parts.push(geo.check);
+    element("map-info").textContent = parts.join(" ");
+  }
+
+  function knownPoint() {
+    const match = /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(element("map-known").value);
+    const lat = match && Number(match[1]), lon = match && Number(match[2]);
+    if (!match || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
+      geo.check = "Coordinate non valide: scrivi lat, lon (per esempio 36.4434, 28.2251).";
+      return null;
+    }
+    if (!route.length) { geo.check = "Imposta prima l’Ingresso del percorso (primo clic in pianta)."; return null; }
+    return [lon, lat];
+  }
+
+  async function checkOffset() {
+    const lonLat = knownPoint();
+    if (lonLat && await ensureCrs()) {
+      const known = geo.convert.forward(lonLat), entrance = surveyToCrs(route[0]);
+      const dx = entrance[0] - known[0], dy = entrance[1] - known[1];
+      geo.check = Math.hypot(dx, dy) < 0.05 ? "L’ingresso del rilievo coincide con il punto noto."
+        : "L’ingresso del rilievo cade a " + number.format(Math.hypot(dx, dy)) + " m verso " + compass(dx, dy) + " dal punto noto.";
+    }
+    updateGeoInfo();
+  }
+
+  async function applyKnownPoint() {
+    const lonLat = knownPoint();
+    if (!lonLat) { updateGeoInfo(); return; }
+    if (element("map-crs").value === "local") {
+      const zone = Math.floor((lonLat[0] + 180) / 6) + 1;
+      geo.rot = 0; element("map-rot").value = "0";
+      if (!(await setCrs(utm(zone) + (lonLat[1] < 0 ? " +south" : "")))) return;
+      const known = geo.convert.forward(lonLat), c = geoCenter();
+      geo.d = [known[0] - c[0] - route[0][0] * scale, known[1] - c[1] - route[0][1] * scale];
+      geo.d0 = geo.d.slice();
+      geo.check = "Rilievo posizionato sul punto noto.";
+    } else {
+      if (!(await ensureCrs())) return;
+      const known = geo.convert.forward(lonLat), entrance = surveyToCrs(route[0]);
+      geo.d = [geo.d[0] + known[0] - entrance[0], geo.d[1] + known[1] - entrance[1]];
+      geo.check = "Rilievo spostato sul punto noto.";
+    }
+    if (geo.base === "none") { geo.base = "osm"; element("map-base").value = "osm"; }
+    background = null;
+    paintPlan();
+    updateGeoInfo();
+  }
+
+  function moveSurveyOnMap(ux, uy) {
+    const shift = rotate([ux * scale, uy * scale], radians(geo.rot));
+    geo.d[0] += shift[0]; geo.d[1] += shift[1];
+    geo.check = "";
+    updateGeoInfo();
+  }
+
+  function setSurveyRotation(value) {
+    const previous = geo.rot;
+    geo.rot = Number.isFinite(value) ? value : 0;
+    if (route.length) {
+      const v = [route[0][0] * scale, route[0][1] * scale], a = rotate(v, radians(previous)), b = rotate(v, radians(geo.rot));
+      geo.d[0] += a[0] - b[0]; geo.d[1] += a[1] - b[1];
+    }
+    geo.check = "";
+    paintPlan();
+    updateGeoInfo();
+  }
+
+  function geoOnCloud() {
+    if (!element("map-crs").value) {
+      const code = /EPSG:(\d+)/.exec(cloud.crs?.description ?? "")?.[1];
+      if (code && knownCrs[code]) element("map-crs").value = code;
+      else if (code) { element("map-crs").value = "other"; element("map-other").hidden = false; element("map-epsg").value = code; }
+    }
+    if (geo.base !== "none" && !geo.convert) ensureCrs();
+    updateGeoInfo();
+  }
+
+  element("map-base").addEventListener("change", async event => {
+    geo.base = event.target.value;
+    if (geo.base !== "none") await ensureCrs();
+    background = null;
+    paintPlan();
+  });
+  element("map-crs").addEventListener("change", async event => {
+    const choice = event.target.value;
+    element("map-other").hidden = choice !== "other";
+    geo.convert = null; geo.d = [0, 0]; geo.d0 = [0, 0]; geo.rot = 0; geo.check = "";
+    element("map-rot").value = "0";
+    if (knownCrs[choice]) await setCrs(knownCrs[choice]);
+    background = null;
+    paintPlan();
+    updateGeoInfo();
+  });
+  element("map-epsg-load").addEventListener("click", async () => {
+    const code = element("map-epsg").value.trim();
+    if (!/^\d{4,6}$/.test(code)) return;
+    if (knownCrs[code]) { await setCrs(knownCrs[code]); return; }
+    try {
+      const response = await fetch("https://epsg.io/" + code + ".proj4");
+      const text = (await response.text()).trim();
+      if (!response.ok || !text.startsWith("+proj")) throw Error();
+      element("map-proj4").value = text;
+      await setCrs(text);
+    } catch (error) {
+      element("map-info").textContent = "Sistema non trovato: incolla la definizione proj4.";
+    }
+  });
+  element("map-proj4-use").addEventListener("click", () => {
+    const text = element("map-proj4").value.trim();
+    if (text) setCrs(text);
+  });
+  element("map-check").addEventListener("click", checkOffset);
+  element("map-apply").addEventListener("click", applyKnownPoint);
+  element("map-align").addEventListener("change", event => { geo.align = event.target.checked; });
+  element("map-rot").addEventListener("change", event => setSurveyRotation(event.target.valueAsNumber));
+  element("map-opacity").addEventListener("input", event => { geo.opacity = event.target.valueAsNumber; paintPlan(); });
+  element("map-reset").addEventListener("click", () => {
+    geo.d = geo.d0.slice(); geo.rot = 0; geo.check = "";
+    element("map-rot").value = "0";
+    paintPlan();
+    updateGeoInfo();
   });
 
   // ---------------- Esportazione in altri formati
@@ -2097,6 +2427,42 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
       ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["🗺 Mappa di sfondo", "🗺 Background map", "🗺 Χάρτης υποβάθρου"],
+      ["Sfondo", "Background", "Υπόβαθρο"],
+      ["Nessuna", "None", "Κανένας"],
+      ["Satellite (Esri)", "Satellite (Esri)", "Δορυφόρος (Esri)"],
+      ["Sistema di coordinate del rilievo", "Survey coordinate system", "Σύστημα συντεταγμένων της αποτύπωσης"],
+      ["— scegli —", "— choose —", "— επιλέξτε —"],
+      ["Italia ovest", "western Italy", "δυτική Ιταλία"],
+      ["Italia est", "eastern Italy", "ανατολική Ιταλία"],
+      ["Grecia ovest", "western Greece", "δυτική Ελλάδα"],
+      ["Grecia est, Rodi", "eastern Greece, Rhodes", "ανατολική Ελλάδα, Ρόδος"],
+      ["Gauss-Boaga fuso Ovest", "Gauss-Boaga West zone", "Gauss-Boaga, ζώνη Δύσης"],
+      ["Gauss-Boaga fuso Est", "Gauss-Boaga East zone", "Gauss-Boaga, ζώνη Ανατολής"],
+      ["Altro codice EPSG…", "Other EPSG code…", "Άλλος κωδικός EPSG…"],
+      ["Coordinate locali (posiziono a mano)", "Local coordinates (place by hand)", "Τοπικές συντεταγμένες (τοποθέτηση με το χέρι)"],
+      ["Cerca", "Search", "Αναζήτηση"],
+      ["oppure incolla la definizione proj4", "or paste the proj4 definition", "ή επικολλήστε τον ορισμό proj4"],
+      ["Usa", "Use", "Χρήση"],
+      ["Punto noto dell’ingresso (lat, lon)", "Known entrance point (lat, lon)", "Γνωστό σημείο εισόδου (lat, lon)"],
+      ["Calcola scostamento", "Compute offset", "Υπολογισμός απόκλισης"],
+      ["Sposta il rilievo sul punto noto", "Move the survey to the known point", "Μετακίνηση της αποτύπωσης στο γνωστό σημείο"],
+      ["Allinea a mano (trascina il rilievo sulla mappa)", "Align by hand (drag the survey on the map)", "Ευθυγράμμιση με το χέρι (σύρετε την αποτύπωση στον χάρτη)"],
+      ["Rotazione rilievo", "Survey rotation", "Περιστροφή αποτύπωσης"],
+      ["Trasparenza mappa", "Map opacity", "Αδιαφάνεια χάρτη"],
+      ["Azzera correzione", "Reset correction", "Μηδενισμός διόρθωσης"],
+      ["Precisione indicativa: GPS del telefono ±5–10 m, mappe di sfondo ±1–5 m, conversione tra sistemi (GGRS87, Gauss-Boaga) ±1–2 m. Con un punto noto lo scostamento si misura invece di stimarlo.", "Indicative accuracy: phone GPS ±5–10 m, background maps ±1–5 m, conversion between systems (GGRS87, Gauss-Boaga) ±1–2 m. With a known point the offset is measured instead of estimated.", "Ενδεικτική ακρίβεια: GPS κινητού ±5–10 m, χάρτες υποβάθρου ±1–5 m, μετατροπή μεταξύ συστημάτων (ΕΓΣΑ87, Gauss-Boaga) ±1–2 m. Με γνωστό σημείο η απόκλιση μετριέται αντί να εκτιμάται."],
+      ["Scegli il sistema di coordinate del rilievo.", "Choose the survey coordinate system.", "Επιλέξτε το σύστημα συντεταγμένων της αποτύπωσης."],
+      ["Scrivi le coordinate dell’ingresso (da Google Maps) e premi «Sposta il rilievo sul punto noto».", "Type the entrance coordinates (from Google Maps) and press «Move the survey to the known point».", "Γράψτε τις συντεταγμένες της εισόδου (από το Google Maps) και πατήστε «Μετακίνηση της αποτύπωσης στο γνωστό σημείο»."],
+      ["Nessuna correzione applicata.", "No correction applied.", "Δεν εφαρμόστηκε διόρθωση."],
+      ["Coordinate non valide: scrivi lat, lon (per esempio 36.4434, 28.2251).", "Invalid coordinates: type lat, lon (for example 36.4434, 28.2251).", "Μη έγκυρες συντεταγμένες: γράψτε lat, lon (για παράδειγμα 36.4434, 28.2251)."],
+      ["Imposta prima l’Ingresso del percorso (primo clic in pianta).", "First set the route Entrance (first click on the plan).", "Ορίστε πρώτα την Είσοδο της διαδρομής (πρώτο κλικ στην κάτοψη)."],
+      ["L’ingresso del rilievo coincide con il punto noto.", "The survey entrance matches the known point.", "Η είσοδος της αποτύπωσης συμπίπτει με το γνωστό σημείο."],
+      ["Rilievo posizionato sul punto noto.", "Survey placed on the known point.", "Η αποτύπωση τοποθετήθηκε στο γνωστό σημείο."],
+      ["Rilievo spostato sul punto noto.", "Survey moved to the known point.", "Η αποτύπωση μετακινήθηκε στο γνωστό σημείο."],
+      ["Sistema non trovato: incolla la definizione proj4.", "System not found: paste the proj4 definition.", "Το σύστημα δεν βρέθηκε: επικολλήστε τον ορισμό proj4."],
+      ["Definizione proj4 non valida.", "Invalid proj4 definition.", "Μη έγκυρος ορισμός proj4."],
+      ["Libreria delle coordinate non caricata (serve Internet).", "Coordinate library not loaded (Internet needed).", "Η βιβλιοθήκη συντεταγμένων δεν φορτώθηκε (χρειάζεται Internet)."],
       ["Nuvola di punti", "Point cloud", "Νέφος σημείων"],
       ["Pianta e percorso", "Plan and route", "Κάτοψη και διαδρομή"],
       ["DXF (pianta, percorso, misure)", "DXF (plan, route, measures)", "DXF (κάτοψη, διαδρομή, μετρήσεις)"],
@@ -2106,6 +2472,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Esportazione non riuscita: ", "Export failed: ", "Η εξαγωγή απέτυχε: "],
     ].sort((a, b) => b[0].length - a[0].length);
     const R = [
+      [/Correzione applicata: ([\d.,]+) m verso (\S+) · rotazione (-?[\d.,]+)°\./g, "Applied correction: $1 m towards $2 · rotation $3°.", "Εφαρμοσμένη διόρθωση: $1 m προς $2 · περιστροφή $3°."],
+      [/L’ingresso del rilievo cade a ([\d.,]+) m verso (\S+) dal punto noto\./g, "The survey entrance lies $1 m towards $2 of the known point.", "Η είσοδος της αποτύπωσης βρίσκεται $1 m προς $2 από το γνωστό σημείο."],
+      [/(towards|προς) (NO|SO|NE|SE|N|E|S|O)\b/g, (m, w, d) => w + " " + ({ NO: "NW", SO: "SW", O: "W" }[d] ?? d), (m, w, d) => w + " " + { N: "Β", NE: "ΒΑ", E: "Α", SE: "ΝΑ", S: "Ν", SO: "ΝΔ", O: "Δ", NO: "ΒΔ" }[d]],
       [/Esportati ([\d.,]+) punti \(anteprima campionata di ([\d.,]+)\)\./g, "Exported $1 points (sampled preview of $2).", "Εξήχθησαν $1 σημεία (δειγματοληπτική προεπισκόπηση από $2)."],
       [/Esportati ([\d.,]+) punti\./g, "Exported $1 points.", "Εξήχθησαν $1 σημεία."],
       [/([\d.,]+) di ([\d.,]+) punti/g, "$1 of $2 points", "$1 από $2 σημεία"],
@@ -2147,9 +2516,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       if (root.nodeType !== 1) return;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) translateText(n);
-      for (const el of [root, ...root.querySelectorAll("[aria-label], [title]")]) {
+      for (const el of [root, ...root.querySelectorAll("[aria-label], [title], [placeholder]")]) {
         if (!el.getAttribute || el.closest("#files-tabs, #lang-switch")) continue;
-        for (const attr of ["aria-label", "title"]) {
+        for (const attr of ["aria-label", "title", "placeholder"]) {
           if (!el.hasAttribute(attr)) continue;
           const key = "data-it-" + attr;
           if (!el.hasAttribute(key)) el.setAttribute(key, el.getAttribute(attr));
