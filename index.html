@@ -46,6 +46,12 @@
   #measure-box .row { gap: .35rem .5rem; }
   #measure-box button { padding: .2rem .55rem; font-size: .85rem; }
   button.on { background: #1f6f8b; border-color: #8ce2ff; }
+  #export-menu { position: relative; }
+  #export-menu summary { list-style: none; }
+  #export-menu summary::-webkit-details-marker { display: none; }
+  #export-list { position: absolute; z-index: 7; top: 2.4rem; left: 0; min-width: 17rem; background: #182232; border: 1px solid #546d89; border-radius: .6rem; padding: .6rem; display: grid; gap: .35rem; }
+  #export-list button { text-align: left; }
+  #export-list small { display: block; }
   #files-bar { padding: .45rem clamp(.8rem, 3vw, 2rem); background: #131c2a; border-bottom: 1px solid #33465e; }
   #files-bar .tab { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #files-bar .tab.on { background: #1f6f8b; border-color: #8ce2ff; }
@@ -87,6 +93,19 @@
       <button id="undo" type="button" disabled>Annulla ultimo punto</button>
       <button id="enter" type="button" disabled>Entra nel rilievo</button>
       <button id="save" type="button" disabled>Scarica HTML della visita</button>
+      <details id="export-menu"><summary class="picker">⬇ Esporta</summary>
+        <div id="export-list">
+          <strong>Nuvola di punti</strong>
+          <button type="button" data-export="las">LAS</button>
+          <button type="button" data-export="ply">PLY</button>
+          <button type="button" data-export="xyz">XYZ</button>
+          <button type="button" data-export="csv">CSV</button>
+          <button type="button" data-export="pts">PTS</button>
+          <strong>Pianta e percorso</strong>
+          <button type="button" data-export="dxf">DXF (pianta, percorso, misure)</button>
+          <small class="muted">Coordinate reali del rilievo. Il sistema di riferimento (CRS) non viene incluso.</small>
+        </div>
+      </details>
     </div>
     <div class="row" style="margin-top:.45rem">
       <label for="plan-angle">Rotazione pianta</label><input id="plan-angle" type="range" min="0" max="359" step="1" value="0">
@@ -1168,6 +1187,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     byId("cloud-points").textContent = cloud.data_file ? "" : bytesToBase64(bytes);
     for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
     for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box", "files-bar"]) byId(id).hidden = true;
+    byId("export-menu").removeAttribute("open");
     byId("files-tabs").replaceChildren();
     byId("files-legend").replaceChildren();
     byId("measure-rows").replaceChildren();
@@ -1804,6 +1824,143 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     renderTabs();
   });
 
+  // ---------------- Esportazione in altri formati
+  function exportBase() {
+    const name = activeView === "compare" ? "Confronto" : cloud.file_name.replace(/\.[^.]+$/, "");
+    return name.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 70) || "rilievo";
+  }
+
+  function exportPoints() {
+    const bytes = activeView === "compare" && compareCache ? compareCache.bytes.subarray(16) : pointBytes;
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const center = cloud.bounds.map(([low, high]) => (low + high) / 2);
+    const count = cloud.points_shown;
+    const at = i => {
+      const o = i * 16;
+      return [data.getFloat32(o, true) * scale + center[0], data.getFloat32(o + 4, true) * scale + center[1],
+        data.getFloat32(o + 8, true) * scale + center[2], bytes[o + 12], bytes[o + 13], bytes[o + 14]];
+    };
+    return { count, at };
+  }
+
+  function writeLas({ count, at }) {
+    const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < count; i++) {
+      const p = at(i);
+      for (let a = 0; a < 3; a++) { low[a] = Math.min(low[a], p[a]); high[a] = Math.max(high[a], p[a]); }
+    }
+    const offset = low.map(v => Math.floor(v)), unit = 0.001;
+    const buffer = new ArrayBuffer(227 + 26 * count), v = new DataView(buffer), bytes = new Uint8Array(buffer);
+    const text = (start, value, length) => bytes.set(new TextEncoder().encode(value).subarray(0, length), start);
+    text(0, "LASF", 4);
+    v.setUint8(24, 1); v.setUint8(25, 2);
+    text(26, "Visita 3D", 32); text(58, "Visita 3D a quota occhi", 32);
+    const now = new Date();
+    v.setUint16(90, Math.floor((now - new Date(now.getFullYear(), 0, 0)) / 864e5), true);
+    v.setUint16(92, now.getFullYear(), true);
+    v.setUint16(94, 227, true); v.setUint32(96, 227, true); v.setUint32(100, 0, true);
+    v.setUint8(104, 2); v.setUint16(105, 26, true);
+    v.setUint32(107, count, true); v.setUint32(111, count, true);
+    for (let a = 0; a < 3; a++) {
+      v.setFloat64(131 + 8 * a, unit, true);
+      v.setFloat64(155 + 8 * a, offset[a], true);
+      v.setFloat64(179 + 16 * a, high[a], true);
+      v.setFloat64(187 + 16 * a, low[a], true);
+    }
+    for (let i = 0; i < count; i++) {
+      const p = at(i), o = 227 + 26 * i;
+      for (let a = 0; a < 3; a++) v.setInt32(o + 4 * a, Math.round((p[a] - offset[a]) / unit), true);
+      v.setUint8(o + 14, 0x09);
+      for (let c = 0; c < 3; c++) v.setUint16(o + 20 + 2 * c, p[3 + c] * 257, true);
+    }
+    return new Blob([buffer], { type: "application/octet-stream" });
+  }
+
+  function writePly({ count, at }) {
+    const header = "ply\nformat binary_little_endian 1.0\ncomment Visita 3D a quota occhi\nelement vertex " + count +
+      "\nproperty double x\nproperty double y\nproperty double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
+    const buffer = new ArrayBuffer(27 * count), v = new DataView(buffer);
+    for (let i = 0; i < count; i++) {
+      const p = at(i), o = 27 * i;
+      for (let a = 0; a < 3; a++) v.setFloat64(o + 8 * a, p[a], true);
+      for (let c = 0; c < 3; c++) v.setUint8(o + 24 + c, p[3 + c]);
+    }
+    return new Blob([header, buffer], { type: "application/octet-stream" });
+  }
+
+  function writeText({ count, at }, first, line) {
+    const parts = first ? [first] : [];
+    for (let i = 0; i < count; i += 50_000) {
+      const lines = [];
+      for (let j = i; j < Math.min(count, i + 50_000); j++) lines.push(line(at(j)));
+      parts.push(lines.join("\n") + "\n");
+    }
+    return new Blob(parts, { type: "text/plain;charset=utf-8" });
+  }
+
+  function writeDxf() {
+    const out = ["0", "SECTION", "2", "ENTITIES"];
+    const f = n => n.toFixed(3);
+    const point = (layer, [x, y, z]) => out.push("0", "POINT", "8", layer, "10", f(x), "20", f(y), "30", f(z));
+    const label = (layer, [x, y, z], value) => out.push("0", "TEXT", "8", layer, "10", f(x + 0.3), "20", f(y + 0.3), "30", f(z), "40", "0.5", "1", value);
+    const polyline = (layer, points) => {
+      if (points.length < 2) return;
+      out.push("0", "POLYLINE", "8", layer, "66", "1", "70", "8", "10", "0", "20", "0", "30", "0");
+      for (const [x, y, z] of points) out.push("0", "VERTEX", "8", layer, "10", f(x), "20", f(y), "30", f(z), "70", "32");
+      out.push("0", "SEQEND", "8", layer);
+    };
+    const step = Math.max(1, Math.ceil(samples.length / 100_000));
+    for (let i = 0; i < samples.length; i += step) point("NUVOLA", realPoint(samples[i].slice(0, 3)));
+    polyline("PERCORSO", track.map(p => realPoint(p.slice(0, 3))));
+    route.forEach((p, i) => {
+      const real = realPoint(p);
+      point("PUNTI_PERCORSO", real);
+      if (i === 0) label("PUNTI_PERCORSO", real, "Ingresso");
+    });
+    let segment = [];
+    measures.forEach((m, i) => {
+      const real = realPoint(m.p);
+      if (m.start) { polyline("MISURE", segment); segment = []; }
+      segment.push(real);
+      point("MISURE", real);
+      label("MISURE", real, "P" + (i + 1));
+    });
+    polyline("MISURE", segment);
+    out.push("0", "ENDSEC", "0", "EOF");
+    return new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
+  }
+
+  async function exportAs(format) {
+    if (!cloud) return;
+    element("export-menu").removeAttribute("open");
+    report("Esportazione in corso…");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    try {
+      const base = exportBase();
+      if (format === "dxf") {
+        offerFile(base + "_pianta.dxf", writeDxf());
+        report("DXF esportato: nuvola in pianta, percorso e misure.");
+        return;
+      }
+      const points = exportPoints();
+      const n = v => v.toFixed(3);
+      const blob = format === "las" ? writeLas(points)
+        : format === "ply" ? writePly(points)
+        : format === "xyz" ? writeText(points, "", p => n(p[0]) + " " + n(p[1]) + " " + n(p[2]) + " " + p[3] + " " + p[4] + " " + p[5])
+        : format === "csv" ? writeText(points, "X,Y,Z,R,G,B\n", p => n(p[0]) + "," + n(p[1]) + "," + n(p[2]) + "," + p[3] + "," + p[4] + "," + p[5])
+        : writeText(points, points.count + "\n", p => n(p[0]) + " " + n(p[1]) + " " + n(p[2]) + " 0 " + p[3] + " " + p[4] + " " + p[5]);
+      offerFile(base + "." + format, blob);
+      report("Esportati " + number.format(points.count) + " punti" +
+        (points.count < cloud.point_count ? " (anteprima campionata di " + number.format(cloud.point_count) + ")" : "") + ".");
+    } catch (error) {
+      report("Esportazione non riuscita: " + (error.message || "errore sconosciuto"));
+    }
+  }
+
+  for (const button of document.querySelectorAll("[data-export]")) {
+    button.addEventListener("click", () => exportAs(button.dataset.export));
+  }
+
   if (element("cloud-metadata").textContent.trim()) {
     try {
       prepareVisit(JSON.parse(element("cloud-metadata").textContent), element("cloud-points").textContent.trim());
@@ -1939,8 +2096,18 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Ingresso", "Entrance", "Είσοδος"],
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
+      ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["Nuvola di punti", "Point cloud", "Νέφος σημείων"],
+      ["Pianta e percorso", "Plan and route", "Κάτοψη και διαδρομή"],
+      ["DXF (pianta, percorso, misure)", "DXF (plan, route, measures)", "DXF (κάτοψη, διαδρομή, μετρήσεις)"],
+      ["Coordinate reali del rilievo. Il sistema di riferimento (CRS) non viene incluso.", "Real survey coordinates. The coordinate reference system (CRS) is not included.", "Πραγματικές συντεταγμένες της αποτύπωσης. Το σύστημα αναφοράς (CRS) δεν περιλαμβάνεται."],
+      ["Esportazione in corso…", "Exporting…", "Εξαγωγή σε εξέλιξη…"],
+      ["DXF esportato: nuvola in pianta, percorso e misure.", "DXF exported: cloud in plan, route and measurements.", "Το DXF εξήχθη: νέφος σε κάτοψη, διαδρομή και μετρήσεις."],
+      ["Esportazione non riuscita: ", "Export failed: ", "Η εξαγωγή απέτυχε: "],
     ].sort((a, b) => b[0].length - a[0].length);
     const R = [
+      [/Esportati ([\d.,]+) punti \(anteprima campionata di ([\d.,]+)\)\./g, "Exported $1 points (sampled preview of $2).", "Εξήχθησαν $1 σημεία (δειγματοληπτική προεπισκόπηση από $2)."],
+      [/Esportati ([\d.,]+) punti\./g, "Exported $1 points.", "Εξήχθησαν $1 σημεία."],
       [/([\d.,]+) di ([\d.,]+) punti/g, "$1 of $2 points", "$1 από $2 σημεία"],
       [/\((\d+) di (\d+)\)/g, "($1 of $2)", "($1 από $2)"],
       [/Confronto di (\d+) rilievi/g, "Comparison of $1 surveys", "Σύγκριση $1 αποτυπώσεων"],
