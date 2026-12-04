@@ -1624,12 +1624,11 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   function zoomPlanAt(factor, px, py) {
     if (!projection || !samples) return;
     const before = projection.world(px, py);
-    planZoom = Math.min(40, Math.max(1, planZoom * factor));
-    if (planZoom === 1) planPan = [0, 0];
+    planZoom = Math.min(40, Math.max(geo.base !== "none" && geo.convert ? 0.02 : 0.25, planZoom * factor));
     background = null;
     const width = Math.max(60, plan.clientWidth), height = Math.max(60, plan.clientHeight);
     const after = fitPlan(width, height).world(px, py);
-    if (planZoom > 1) { planPan[0] += before[0] - after[0]; planPan[1] += before[1] - after[1]; }
+    planPan[0] += before[0] - after[0]; planPan[1] += before[1] - after[1];
     paintPlan();
   }
   plan.addEventListener("wheel", event => {
@@ -1886,7 +1885,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       url: (z, x, y) => "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png" },
     topo: { max: 17, credit: "© OpenStreetMap contributors, SRTM · © OpenTopoMap (CC-BY-SA)",
       url: (z, x, y) => "https://" + "abc"[(x + y) % 3] + ".tile.opentopomap.org/" + z + "/" + x + "/" + y + ".png" },
-    sat: { max: 19, credit: "Tiles © Esri — Esri, Maxar, Earthstar Geographics, GIS User Community",
+    sat: { max: 17, credit: "Tiles © Esri — Esri, Maxar, Earthstar Geographics, GIS User Community",
       url: (z, x, y) => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/" + z + "/" + y + "/" + x },
   };
   const utm = zone => "+proj=utm +zone=" + zone + " +datum=WGS84 +units=m +no_defs";
