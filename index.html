@@ -52,6 +52,8 @@
   #map-box select, #map-box input { font: inherit; }
   #map-box input[type="text"] { padding: .3rem; }
   #map-info { margin: 0; }
+  #tour.orbit .walk-only { display: none !important; }
+  #tour:not(.orbit) .orbit-only { display: none !important; }
   #fs-bar { position: fixed; top: .5rem; left: .6rem; z-index: 8; display: none; gap: .35rem; }
   body.full #fs-bar { display: flex; }
   body.full { overflow: hidden; }
@@ -107,6 +109,7 @@
       <label><input id="adapt" type="checkbox" checked> Abbassati sotto la volta</label>
       <button id="undo" type="button" disabled>Annulla ultimo punto</button>
       <button id="enter" type="button" disabled>Entra nel rilievo</button>
+      <button id="orbit" type="button" disabled>🌐 Vista 3D</button>
       <button id="save" type="button" disabled>Scarica HTML della visita</button>
       <details id="export-menu"><summary class="picker">⬇ Esporta</summary>
         <div id="export-list">
@@ -200,23 +203,25 @@
   <div id="hud">
     <div id="hud-inner">
       <div class="row">
-        <button id="playback" type="button">▶ Play</button>
-        <button id="backward" type="button" aria-label="Indietro">↓</button>
-        <button id="forward" type="button" aria-label="Avanti">↑</button>
-        <input id="progress" type="range" min="0" max="1000" value="0" aria-label="Posizione lungo il percorso">
-        <button id="align" type="button">Guarda avanti</button>
+        <button id="playback" class="walk-only" type="button">▶ Play</button>
+        <button id="backward" class="walk-only" type="button" aria-label="Indietro">↓</button>
+        <button id="forward" class="walk-only" type="button" aria-label="Avanti">↑</button>
+        <input id="progress" class="walk-only" type="range" min="0" max="1000" value="0" aria-label="Posizione lungo il percorso">
+        <button id="align" class="walk-only" type="button">Guarda avanti</button>
+        <button id="orbit-reset" class="orbit-only" type="button">Centra</button>
         <button id="plan-mode" type="button">Torna in pianta</button>
         <button class="measure-toggle" type="button" aria-pressed="false">📏 Misura</button>
         <button class="full-toggle" type="button">⛶ Schermo intero</button>
       </div>
       <div class="row">
-        <label for="playback-speed">Velocità Play</label><input id="playback-speed" type="range" min=".25" max="3" step=".25" value="1">
-        <output id="playback-rate" for="playback-speed">1×</output>
+        <label class="walk-only" for="playback-speed">Velocità Play</label><input id="playback-speed" class="walk-only" type="range" min=".25" max="3" step=".25" value="1">
+        <output id="playback-rate" class="walk-only" for="playback-speed">1×</output>
         <label for="point-size">Dimensione punti</label><input id="point-size" type="range" min="1" max="6" step=".5" value="2">
-        <label>Altezza occhi <input id="tour-height" type="number" min=".1" max="4" step=".05" value="1.65"></label>
-        <small id="effective-height"></small>
+        <label class="walk-only">Altezza occhi <input id="tour-height" type="number" min=".1" max="4" step=".05" value="1.65"></label>
+        <small id="effective-height" class="walk-only"></small>
       </div>
-      <small id="tour-note">↑ ↓ o W/S per camminare. Trascina per guardarti intorno.</small>
+      <small id="tour-note" class="walk-only">↑ ↓ o W/S per camminare. Trascina per guardarti intorno.</small>
+      <small id="orbit-note" class="orbit-only">Trascina per ruotare in tutte le direzioni, rotella per avvicinarti, Maiusc + trascina (o tasto destro) per spostare.</small>
       <small id="sample-count" hidden></small>
     </div>
   </div>
@@ -668,6 +673,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let chooserSequence = 0;
   let measureMode = false, planAngle = 0, lastCamera = null, measureBreak = false;
   let planZoom = 1, planPan = [0, 0], planDrag = null, planDragged = false;
+  let orbit = null;
+  const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+  const orbitStart = () => ({ yaw: Math.PI / 2, pitch: -0.75, dist: 1.2, target: [0, 0, 0] });
   const measures = [];
   const datasets = [];
   let activeView = -1;   // index in datasets, or "compare"
@@ -903,6 +911,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   function updatePlan() {
     element("undo").disabled = route.length === 0;
     element("enter").disabled = element("save").disabled = !routeLength();
+    element("orbit").disabled = !cloud;
     paintPlan();
   }
 
@@ -917,6 +926,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
 
   function showEditor() {
     editMode = true;
+    orbit = null;
+    element("tour").classList.remove("orbit");
     setPlaying(false);
     direction = 0;
     motionTime = null;
@@ -1145,6 +1156,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     try { scene ??= setupScene(); }
     catch (error) { report(error.message); return; }
     editMode = false;
+    orbit = null;
+    element("tour").classList.remove("orbit");
     element("heading").hidden = true;
     element("editor").hidden = true;
     element("tour").hidden = false;
@@ -1186,6 +1199,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   function draw(time) {
     frame = 0;
     if (editMode) return;
+    if (orbit) { drawOrbit(); return; }
     const total = routeLength();
     const movement = playing ? playbackSpeed : direction;
     if (movement && motionTime !== null) {
@@ -1208,6 +1222,20 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const azimuth = heading + yaw;
     const cy = Math.cos(azimuth), sy = Math.sin(azimuth);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const near = 0.035 / scale;
+    renderPoints([xyz[0], xyz[1], eyeZ], [cp * cy, cp * sy, sp], [sy, -cy, 0], [-sp * cy, -sp * sy, cp], near, Math.max(4, near * 100));
+    if (playing || direction) requestDraw();
+  }
+
+  // Vista 3D esterna: la camera gira attorno al rilievo in tutte le direzioni.
+  function drawOrbit() {
+    const cy = Math.cos(orbit.yaw), sy = Math.sin(orbit.yaw), cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
+    const forward = [cp * cy, cp * sy, sp];
+    const eye = orbit.target.map((value, axis) => value - forward[axis] * orbit.dist);
+    renderPoints(eye, forward, [sy, -cy, 0], [-sp * cy, -sp * sy, cp], orbit.dist * 0.004, orbit.dist * 40 + 4);
+  }
+
+  function renderPoints(eye, forward, right, up, near, far) {
     const { gl, uniforms: u } = scene;
     const ratio = Math.min(devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(view.clientWidth * ratio));
@@ -1217,13 +1245,12 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       view.height = height;
     }
     const focal = 1 / Math.tan(Math.PI / 5.5);
-    const near = 0.035 / scale, far = Math.max(4, near * 100);
     gl.viewport(0, 0, width, height);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.uniform3f(u.Eye, xyz[0], xyz[1], eyeZ);
-    gl.uniform3f(u.Forward, cp * cy, cp * sy, sp);
-    gl.uniform3f(u.Right, sy, -cy, 0);
-    gl.uniform3f(u.Up, -sp * cy, -sp * sy, cp);
+    gl.uniform3f(u.Eye, ...eye);
+    gl.uniform3f(u.Forward, ...forward);
+    gl.uniform3f(u.Right, ...right);
+    gl.uniform3f(u.Up, ...up);
     gl.uniform1f(u.FocalX, focal * height / width);
     gl.uniform1f(u.FocalY, focal);
     gl.uniform1f(u.DepthA, (far + near) / (far - near));
@@ -1232,11 +1259,27 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     gl.uniform1f(u.PointScale, height * focal * 0.004 * pointSize / scale);
     gl.uniform1f(u.MaxSize, 6 * pointSize * ratio);
     gl.drawArrays(gl.POINTS, 0, cloud.points_shown);
-    lastCamera = { eye: [xyz[0], xyz[1], eyeZ], forward: [cp * cy, cp * sy, sp], right: [sy, -cy, 0],
-      up: [-sp * cy, -sp * sy, cp], focalX: focal * height / width, focalY: focal, near,
+    lastCamera = { eye, forward, right, up, focalX: focal * height / width, focalY: focal, near,
       width: view.clientWidth, height: view.clientHeight };
     drawTourOverlay();
-    if (playing || direction) requestDraw();
+  }
+
+  function enterOrbit() {
+    if (!cloud) return;
+    try { scene ??= setupScene(); }
+    catch (error) { report(error.message); return; }
+    editMode = false;
+    setPlaying(false);
+    direction = 0;
+    orbit = orbitStart();
+    element("tour").classList.add("orbit");
+    element("heading").hidden = true;
+    element("editor").hidden = true;
+    element("tour").hidden = false;
+    element("files-bar").hidden = true;
+    report();
+    view.focus({ preventScroll: true });
+    requestDraw();
   }
 
   function saveVisit() {
@@ -1383,7 +1426,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     return 0;
   }
   window.addEventListener("keydown", event => {
-    if (editMode || event.target === element("progress") || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (editMode || orbit || event.target === element("progress") || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.code === "Space" && event.target === view) {
       event.preventDefault();
       if (!event.repeat) togglePlayback();
@@ -1407,9 +1450,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let pressAt = null;
   view.addEventListener("pointerdown", event => {
     if (event.button === 0) pressAt = { x: event.clientX, y: event.clientY, ox: event.offsetX, oy: event.offsetY };
-    if (drag || event.button !== 0) return;
+    if (drag || (event.button !== 0 && !(orbit && event.button === 2))) return;
     view.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: Boolean(orbit && (event.button === 2 || event.shiftKey)) };
   });
   view.addEventListener("pointerup", event => {
     if (measureMode && pressAt && Math.hypot(event.clientX - pressAt.x, event.clientY - pressAt.y) < 5) pickTourMeasure(pressAt.ox, pressAt.oy);
@@ -1417,14 +1460,33 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   });
   view.addEventListener("pointermove", event => {
     if (!drag || drag.id !== event.pointerId) return;
-    yaw -= (event.clientX - drag.x) * 0.006;
-    pitch = Math.max(-1.48, Math.min(1.48, pitch + (event.clientY - drag.y) * 0.006));
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (orbit && drag.pan) {
+      const cy = Math.cos(orbit.yaw), sy = Math.sin(orbit.yaw), cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
+      const right = [sy, -cy, 0], up = [-sp * cy, -sp * sy, cp], k = orbit.dist * 0.0012;
+      orbit.target = orbit.target.map((value, axis) => value - right[axis] * dx * k + up[axis] * dy * k);
+    } else if (orbit) {
+      orbit.yaw = wrapAngle(orbit.yaw - dx * 0.006);
+      orbit.pitch = wrapAngle(orbit.pitch + dy * 0.006);
+    } else {
+      yaw -= dx * 0.006;
+      pitch = wrapAngle(pitch + dy * 0.006);
+    }
+    drag.x = event.clientX; drag.y = event.clientY;
     requestDraw();
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     view.addEventListener(type, event => { if (drag?.id === event.pointerId) drag = null; });
   }
+  view.addEventListener("contextmenu", event => { if (orbit) event.preventDefault(); });
+  view.addEventListener("wheel", event => {
+    if (!orbit) return;
+    event.preventDefault();
+    orbit.dist = Math.min(20, Math.max(0.005, orbit.dist * Math.exp(event.deltaY * (event.ctrlKey ? 0.01 : 0.0015))));
+    requestDraw();
+  }, { passive: false });
+  element("orbit").addEventListener("click", enterOrbit);
+  element("orbit-reset").addEventListener("click", () => { if (orbit) { orbit = orbitStart(); requestDraw(); } });
 
   // ---------------- Misure e rotazione della pianta
   function realPoint(p) {
@@ -2482,6 +2544,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
       ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["🌐 Vista 3D", "🌐 3D view", "🌐 Προβολή 3D"],
+      ["Centra", "Centre", "Κεντράρισμα"],
+      ["Trascina per ruotare in tutte le direzioni, rotella per avvicinarti, Maiusc + trascina (o tasto destro) per spostare.", "Drag to rotate in every direction, scroll to zoom, Shift + drag (or right button) to pan.", "Σύρετε για περιστροφή προς κάθε κατεύθυνση, ροδέλα για ζουμ, Shift + σύρσιμο (ή δεξί κουμπί) για μετακίνηση."],
       ["⛶ Schermo intero", "⛶ Full screen", "⛶ Πλήρης οθόνη"],
       ["⛶ Esci dallo schermo intero", "⛶ Exit full screen", "⛶ Έξοδος από πλήρη οθόνη"],
       ["✕ Esci dallo schermo intero", "✕ Exit full screen", "✕ Έξοδος από πλήρη οθόνη"],
