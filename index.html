@@ -52,6 +52,14 @@
   #map-box select, #map-box input { font: inherit; }
   #map-box input[type="text"] { padding: .3rem; }
   #map-info { margin: 0; }
+  #fs-bar { position: fixed; top: .5rem; left: .6rem; z-index: 8; display: none; gap: .35rem; }
+  body.full #fs-bar { display: flex; }
+  body.full { overflow: hidden; }
+  body.full #heading, body.full #files-bar, body.full #load { display: none !important; }
+  body.full #plan { position: fixed; inset: 0; width: 100vw; height: 100dvh; min-height: 0; z-index: 2; }
+  body.full #setup-route { position: fixed; top: 3.1rem; left: .6rem; z-index: 7; max-width: min(48rem, calc(100vw - 1.2rem)); max-height: calc(100dvh - 4rem); overflow: auto; background: #182232f2; border: 1px solid #546d89; border-radius: .6rem; }
+  body.full.menu-closed #setup-route, body.full.menu-closed #hud { display: none; }
+  body.full #status { position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%); z-index: 7; background: #182232f2; border-radius: .4rem; }
   #export-menu { position: relative; }
   #export-menu summary { list-style: none; }
   #export-menu summary::-webkit-details-marker { display: none; }
@@ -66,6 +74,7 @@
 </style>
 </head>
 <body>
+<div id="fs-bar"><button id="fs-menu" type="button" aria-expanded="false">☰ Menu</button><button id="fs-exit" type="button">✕ Esci dallo schermo intero</button></div>
 <header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
 <nav id="files-bar" aria-label="Rilievi aperti" hidden>
   <div class="row">
@@ -122,6 +131,7 @@
       <button id="zoom-in" type="button" aria-label="Ingrandisci la pianta">＋</button>
       <button id="zoom-out" type="button" aria-label="Riduci la pianta">－</button>
       <button id="zoom-fit" type="button">Adatta</button>
+      <button class="full-toggle" type="button">⛶ Schermo intero</button>
       <small class="muted">Rotella o pizzico per lo zoom, trascina per spostare la pianta.</small>
     </div>
     <details id="map-box">
@@ -197,6 +207,7 @@
         <button id="align" type="button">Guarda avanti</button>
         <button id="plan-mode" type="button">Torna in pianta</button>
         <button class="measure-toggle" type="button" aria-pressed="false">📏 Misura</button>
+        <button class="full-toggle" type="button">⛶ Schermo intero</button>
       </div>
       <div class="row">
         <label for="playback-speed">Velocità Play</label><input id="playback-speed" type="range" min=".25" max="3" step=".25" value="1">
@@ -1242,6 +1253,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
     for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box", "files-bar"]) byId(id).hidden = true;
     byId("export-menu").removeAttribute("open");
+    copy.querySelector("body").classList.remove("full", "menu-closed");
     byId("files-tabs").replaceChildren();
     byId("files-legend").replaceChildren();
     byId("measure-rows").replaceChildren();
@@ -1530,7 +1542,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   }
 
   function drawNorth(context, width) {
-    const x = width - 34, y = 44, length = 18;
+    const x = width - 34, y = document.body.classList.contains("full") ? 84 : 44, length = 18;
     const [cx, cy] = [(limits[0] + limits[2]) / 2, (limits[1] + limits[3]) / 2];
     const a = projection.screen([cx, cy]), b = projection.screen([cx, cy + 1]);
     const angle = Math.atan2(b[0] - a[0], a[1] - b[1]);
@@ -2153,6 +2165,50 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     updateGeoInfo();
   });
 
+  // ---------------- Schermo intero (pianta e visita) con menu a scomparsa
+  let realFullscreen = false;
+  function setFull(on) {
+    const body = document.body;
+    body.classList.toggle("full", on);
+    body.classList.toggle("menu-closed", on);
+    element("fs-menu").setAttribute("aria-expanded", "false");
+    for (const button of document.querySelectorAll(".full-toggle")) {
+      button.textContent = on ? "⛶ Esci dallo schermo intero" : "⛶ Schermo intero";
+    }
+    const root = document.documentElement;
+    const active = document.fullscreenElement || document.webkitFullscreenElement;
+    if (on && !active) {
+      try {
+        const request = root.requestFullscreen || root.webkitRequestFullscreen;
+        const result = request?.call(root);
+        if (result?.catch) result.catch(() => {});
+      } catch (error) { /* il browser non permette lo schermo intero: resta la vista allargata */ }
+    } else if (!on && active) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      try { exit?.call(document); } catch (error) {}
+    }
+    background = null;
+    paintPlan();
+    requestDraw();
+  }
+  function onFullscreenChange() {
+    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    if (active) realFullscreen = true;
+    else if (realFullscreen) { realFullscreen = false; if (document.body.classList.contains("full")) setFull(false); }
+  }
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+  for (const button of document.querySelectorAll(".full-toggle")) {
+    button.addEventListener("click", () => setFull(!document.body.classList.contains("full")));
+  }
+  element("fs-exit").addEventListener("click", () => setFull(false));
+  element("fs-menu").addEventListener("click", () => {
+    const closed = document.body.classList.toggle("menu-closed");
+    element("fs-menu").setAttribute("aria-expanded", String(!closed));
+    background = null;
+    paintPlan();
+  });
+
   // ---------------- Esportazione in altri formati
   function exportBase() {
     const name = activeView === "compare" ? "Confronto" : cloud.file_name.replace(/\.[^.]+$/, "");
@@ -2426,6 +2482,10 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
       ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["⛶ Schermo intero", "⛶ Full screen", "⛶ Πλήρης οθόνη"],
+      ["⛶ Esci dallo schermo intero", "⛶ Exit full screen", "⛶ Έξοδος από πλήρη οθόνη"],
+      ["✕ Esci dallo schermo intero", "✕ Exit full screen", "✕ Έξοδος από πλήρη οθόνη"],
+      ["☰ Menu", "☰ Menu", "☰ Μενού"],
       ["🗺 Mappa di sfondo", "🗺 Background map", "🗺 Χάρτης υποβάθρου"],
       ["Sfondo", "Background", "Υπόβαθρο"],
       ["Nessuna", "None", "Κανένας"],
