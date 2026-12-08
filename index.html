@@ -54,6 +54,7 @@
   #map-info { margin: 0; }
   #tour.orbit .walk-only { display: none !important; }
   #tour:not(.orbit) .orbit-only { display: none !important; }
+  #drop-hint { position: fixed; inset: .8rem; z-index: 20; display: grid; place-items: center; border: 3px dashed #8ce2ff; border-radius: 1rem; background: #101725d9; font-size: 1.4rem; pointer-events: none; }
   #fs-bar { position: fixed; top: .5rem; left: .6rem; z-index: 8; display: none; gap: .35rem; }
   body.full #fs-bar { display: flex; }
   body.full { overflow: hidden; }
@@ -77,6 +78,7 @@
 </head>
 <body>
 <div id="fs-bar"><button id="fs-menu" type="button" aria-expanded="false">☰ Menu</button><button id="fs-exit" type="button">✕ Esci dallo schermo intero</button></div>
+<div id="drop-hint" hidden>Rilascia qui i file .las o .laz</div>
 <header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
 <nav id="files-bar" aria-label="Rilievi aperti" hidden>
   <div class="row">
@@ -93,6 +95,7 @@
     <div id="choose">
       <p><label for="source">Seleziona uno o più rilievi <strong>.las</strong> o <strong>.laz</strong> (anche COPC).</label></p>
       <input id="source" type="file" accept=".las,.laz,.html" multiple>
+      <p><small>Puoi anche trascinare i file direttamente in questa pagina, anche dopo averne aperto uno.</small></p>
       <p><small>Il file viene letto sul tuo computer e non viene caricato da nessuna parte (serve Internet solo per aprire la pagina).</small></p>
     </div>
     <p id="data-choice" hidden><label class="picker" for="data">Apri punti.bin</label><input id="data" class="visually-hidden" type="file" accept=".bin,application/octet-stream"></p>
@@ -2271,6 +2274,47 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     paintPlan();
   });
 
+  // ---------------- Trascina e rilascia i file sulla pagina
+  let dragDepth = 0;
+  const hasFiles = event => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+  window.addEventListener("dragenter", event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    element("drop-hint").hidden = false;
+  });
+  window.addEventListener("dragover", event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", event => {
+    if (!hasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) element("drop-hint").hidden = true;
+  });
+  window.addEventListener("drop", async event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    element("drop-hint").hidden = true;
+    if (typeof readLasCloud !== "function") return;
+    const files = Array.from(event.dataTransfer.files);
+    if (!files.length) return;
+    if (!cloud) {
+      const input = element("source");
+      if (input.disabled) return;
+      const transfer = new DataTransfer();
+      files.forEach(file => transfer.items.add(file));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change"));
+      return;
+    }
+    const surveys = files.filter(file => /\.la[sz]$/i.test(file.name));
+    if (!surveys.length) { report("Per aggiungere rilievi trascina file .las o .laz."); return; }
+    if (!element("add-files").disabled) await addFiles(surveys, element("add-files"));
+  });
+
   // ---------------- Esportazione in altri formati
   function exportBase() {
     const name = activeView === "compare" ? "Confronto" : cloud.file_name.replace(/\.[^.]+$/, "");
@@ -2544,6 +2588,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
       ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["Rilascia qui i file .las o .laz", "Drop .las or .laz files here", "Αφήστε εδώ τα αρχεία .las ή .laz"],
+      ["Puoi anche trascinare i file direttamente in questa pagina, anche dopo averne aperto uno.", "You can also drag files straight onto this page, even after opening one.", "Μπορείτε επίσης να σύρετε τα αρχεία απευθείας σε αυτή τη σελίδα, ακόμη και αφού ανοίξετε ένα."],
+      ["Per aggiungere rilievi trascina file .las o .laz.", "To add surveys drag .las or .laz files.", "Για να προσθέσετε αποτυπώσεις σύρετε αρχεία .las ή .laz."],
       ["🌐 Vista 3D", "🌐 3D view", "🌐 Προβολή 3D"],
       ["Centra", "Centre", "Κεντράρισμα"],
       ["Trascina per ruotare in tutte le direzioni, rotella per avvicinarti, Maiusc + trascina (o tasto destro) per spostare.", "Drag to rotate in every direction, scroll to zoom, Shift + drag (or right button) to pan.", "Σύρετε για περιστροφή προς κάθε κατεύθυνση, ροδέλα για ζουμ, Shift + σύρσιμο (ή δεξί κουμπί) για μετακίνηση."],
