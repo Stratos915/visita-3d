@@ -54,6 +54,7 @@
   #map-info { margin: 0; }
   #tour.orbit .walk-only { display: none !important; }
   #tour:not(.orbit) .orbit-only { display: none !important; }
+  #video-busy { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; gap: .8rem; justify-items: center; background: #101725d9; font-size: 1.2rem; }
   #drop-hint { position: fixed; inset: .8rem; z-index: 20; display: grid; place-items: center; border: 3px dashed #8ce2ff; border-radius: 1rem; background: #101725d9; font-size: 1.4rem; pointer-events: none; }
   #fs-bar { position: fixed; top: .5rem; left: .6rem; z-index: 8; display: none; gap: .35rem; }
   body.full #fs-bar { display: flex; }
@@ -78,6 +79,7 @@
 </head>
 <body>
 <div id="fs-bar"><button id="fs-menu" type="button" aria-expanded="false">☰ Menu</button><button id="fs-exit" type="button">✕ Esci dallo schermo intero</button></div>
+<div id="video-busy" hidden><p id="video-status">Preparazione del video…</p><button id="video-cancel" type="button">Annulla</button></div>
 <div id="drop-hint" hidden>Rilascia qui i file .las o .laz</div>
 <header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
 <nav id="files-bar" aria-label="Rilievi aperti" hidden>
@@ -219,9 +221,14 @@
       <div class="row">
         <label class="walk-only" for="playback-speed">Velocità Play</label><input id="playback-speed" class="walk-only" type="range" min=".25" max="3" step=".25" value="1">
         <output id="playback-rate" class="walk-only" for="playback-speed">1×</output>
-        <label for="point-size">Dimensione punti</label><input id="point-size" type="range" min="1" max="6" step=".5" value="2">
+        <label for="point-size">Dimensione punti</label><input id="point-size" type="range" min="1" max="10" step=".5" value="2">
         <label class="walk-only">Altezza occhi <input id="tour-height" type="number" min=".1" max="4" step=".05" value="1.65"></label>
         <small id="effective-height" class="walk-only"></small>
+      </div>
+      <div class="row">
+        <label>Video <select id="video-size"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="2160">4K</option></select></label>
+        <label class="orbit-only">Durata giro <input id="video-seconds" type="number" min="4" max="120" step="1" value="12"> s</label>
+        <button id="video-record" type="button" title="Il video segue tutto il percorso alla Velocità Play; nella Vista 3D fa un giro completo.">🎬 Registra video</button>
       </div>
       <small id="tour-note" class="walk-only">↑ ↓ o W/S per camminare. Trascina per guardarti intorno.</small>
       <small id="orbit-note" class="orbit-only">Trascina per ruotare in tutte le direzioni, rotella per avvicinarti, Maiusc + trascina (o tasto destro) per spostare.</small>
@@ -672,6 +679,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   let background, projection, scene;
   let editMode = true;
   let distance = 0, yaw = 0, pitch = 0, direction = 0, motionTime = null, frame = 0, drag = null;
+  let recording = null;
   let playing = false, playbackSpeed = 1;
   let chooserSequence = 0;
   let measureMode = false, planAngle = 0, lastCamera = null, measureBreak = false;
@@ -1201,7 +1209,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
 
   function draw(time) {
     frame = 0;
-    if (editMode) return;
+    if (editMode || recording) return;
     if (orbit) { drawOrbit(); return; }
     const total = routeLength();
     const movement = playing ? playbackSpeed : direction;
@@ -1215,6 +1223,11 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     progress.value = String(Math.round(distance / total * 1000));
     progress.setAttribute("aria-valuetext", number.format(distance * scale) + " unità dall’ingresso");
 
+    renderWalk();
+    if (playing || direction) requestDraw();
+  }
+
+  function renderWalk(size) {
     const { xyz, heading, ceiling } = positionAt(distance);
     const preferred = eyeHeight();
     const eyeZ = cameraElevation(xyz[2], ceiling, preferred, scale, element("adapt").checked);
@@ -1226,23 +1239,22 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     const cy = Math.cos(azimuth), sy = Math.sin(azimuth);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
     const near = 0.035 / scale;
-    renderPoints([xyz[0], xyz[1], eyeZ], [cp * cy, cp * sy, sp], [sy, -cy, 0], [-sp * cy, -sp * sy, cp], near, Math.max(4, near * 100));
-    if (playing || direction) requestDraw();
+    renderPoints([xyz[0], xyz[1], eyeZ], [cp * cy, cp * sy, sp], [sy, -cy, 0], [-sp * cy, -sp * sy, cp], near, Math.max(4, near * 100), size);
   }
 
   // Vista 3D esterna: la camera gira attorno al rilievo in tutte le direzioni.
-  function drawOrbit() {
+  function drawOrbit(size) {
     const cy = Math.cos(orbit.yaw), sy = Math.sin(orbit.yaw), cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
     const forward = [cp * cy, cp * sy, sp];
     const eye = orbit.target.map((value, axis) => value - forward[axis] * orbit.dist);
-    renderPoints(eye, forward, [sy, -cy, 0], [-sp * cy, -sp * sy, cp], orbit.dist * 0.004, orbit.dist * 40 + 4);
+    renderPoints(eye, forward, [sy, -cy, 0], [-sp * cy, -sp * sy, cp], orbit.dist * 0.004, orbit.dist * 40 + 4, size);
   }
 
-  function renderPoints(eye, forward, right, up, near, far) {
+  function renderPoints(eye, forward, right, up, near, far, size) {
     const { gl, uniforms: u } = scene;
-    const ratio = Math.min(devicePixelRatio || 1, 2);
-    const width = Math.max(1, Math.round(view.clientWidth * ratio));
-    const height = Math.max(1, Math.round(view.clientHeight * ratio));
+    const ratio = size ? size[1] / Math.max(1, view.clientHeight) : Math.min(devicePixelRatio || 1, 2);
+    const width = size ? size[0] : Math.max(1, Math.round(view.clientWidth * ratio));
+    const height = size ? size[1] : Math.max(1, Math.round(view.clientHeight * ratio));
     if (view.width !== width || view.height !== height) {
       view.width = width;
       view.height = height;
@@ -1260,7 +1272,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     gl.uniform1f(u.DepthB, (-2 * far * near) / (far - near));
     const pointSize = element("point-size").valueAsNumber;
     gl.uniform1f(u.PointScale, height * focal * 0.004 * pointSize / scale);
-    gl.uniform1f(u.MaxSize, 6 * pointSize * ratio);
+    gl.uniform1f(u.MaxSize, 16 * pointSize * ratio);
     gl.drawArrays(gl.POINTS, 0, cloud.points_shown);
     lastCamera = { eye, forward, right, up, focalX: focal * height / width, focalY: focal, near,
       width: view.clientWidth, height: view.clientHeight };
@@ -1429,7 +1441,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     return 0;
   }
   window.addEventListener("keydown", event => {
-    if (editMode || orbit || event.target === element("progress") || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (editMode || orbit || recording || event.target === element("progress") || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.code === "Space" && event.target === view) {
       event.preventDefault();
       if (!event.repeat) togglePlayback();
@@ -2274,6 +2286,102 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     paintPlan();
   });
 
+  // ---------------- Video MP4 (percorso a quota occhi o giro in Vista 3D)
+  let muxerLoading = null;
+  const videoSizes = { 720: [1280, 720, 8e6], 1080: [1920, 1080, 16e6], 2160: [3840, 2160, 40e6] };
+
+  function loadMuxer() {
+    if (window.Mp4Muxer) return Promise.resolve(window.Mp4Muxer);
+    muxerLoading ??= new Promise((resolve, reject) => {
+      const tag = document.createElement("script");
+      tag.id = "mp4-muxer-source";
+      tag.src = "https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.js";
+      tag.onload = () => resolve(window.Mp4Muxer);
+      tag.onerror = () => { muxerLoading = null; tag.remove(); reject(Error("Libreria video non caricata (serve Internet).")); };
+      document.head.append(tag);
+    });
+    return muxerLoading;
+  }
+
+  async function recordVideo() {
+    if (recording || editMode || !cloud) return;
+    if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") {
+      report("Questo browser non può creare video MP4: usa Chrome, Edge o Safari aggiornati.");
+      return;
+    }
+    const [width, height, bitrate] = videoSizes[element("video-size").value] ?? videoSizes[1080];
+    const fps = 30;
+    let codec = null;
+    for (const candidate of height > 1080 ? ["avc1.640033", "avc1.4d0033"] : ["avc1.640028", "avc1.4d0028", "avc1.42e028"]) {
+      try {
+        if ((await VideoEncoder.isConfigSupported({ codec: candidate, width, height, bitrate, framerate: fps })).supported) { codec = candidate; break; }
+      } catch (error) { /* prova il successivo */ }
+    }
+    if (!codec) { report("Questo browser non può creare video MP4 a questa risoluzione: prova 1080p o 720p."); return; }
+    const isOrbit = Boolean(orbit);
+    const frames = isOrbit
+      ? Math.round(Math.min(120, Math.max(4, element("video-seconds").valueAsNumber || 12)) * fps)
+      : Math.max(2, Math.round(routeLength() * scale / (walkingSpeed * playbackSpeed) * fps));
+    if (frames > fps * 900) { report("Il video sarebbe più lungo di 15 minuti: aumenta la Velocità Play."); return; }
+    let Muxer;
+    try { Muxer = await loadMuxer(); } catch (error) { report(error.message); return; }
+    const muxer = new Muxer.Muxer({ target: new Muxer.ArrayBufferTarget(), video: { codec: "avc", width, height, frameRate: fps }, fastStart: "in-memory" });
+    let failure = null;
+    const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: error => { failure = error; } });
+    encoder.configure({ codec, width, height, bitrate, framerate: fps });
+    setPlaying(false);
+    direction = 0;
+    drag = null;
+    const saved = { distance, yaw, pitch, orbitYaw: orbit?.yaw };
+    recording = { cancel: false };
+    element("video-status").textContent = "Preparazione del video…";
+    element("video-busy").hidden = false;
+    try {
+      for (let i = 0; i < frames; i++) {
+        if (recording.cancel || failure) break;
+        if (isOrbit) {
+          orbit.yaw = saved.orbitYaw + 2 * Math.PI * i / frames;
+          drawOrbit([width, height]);
+        } else {
+          distance = routeLength() * i / (frames - 1);
+          yaw = 0; pitch = 0;
+          renderWalk([width, height]);
+        }
+        const videoFrame = new VideoFrame(view, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        encoder.encode(videoFrame, { keyFrame: i % (fps * 2) === 0 });
+        videoFrame.close();
+        if (i % 10 === 0) element("video-status").textContent = "Registrazione… " + Math.floor(100 * i / frames) + "%";
+        while (encoder.encodeQueueSize > 4) await new Promise(resolve => setTimeout(resolve, 5));
+        if (i % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      if (failure) throw failure;
+      if (recording.cancel) {
+        encoder.close();
+        report("Video annullato.");
+      } else {
+        element("video-status").textContent = "Chiusura del file video…";
+        await encoder.flush();
+        encoder.close();
+        muxer.finalize();
+        const name = exportBase() + (isOrbit ? "_giro_3D_" : "_percorso_") + height + "p.mp4";
+        offerFile(name, new Blob([muxer.target.buffer], { type: "video/mp4" }));
+        report("Video pronto: " + name);
+      }
+    } catch (error) {
+      try { encoder.close(); } catch (closing) {}
+      report("Video non riuscito: " + (error?.message || error));
+    } finally {
+      distance = saved.distance; yaw = saved.yaw; pitch = saved.pitch;
+      if (orbit && Number.isFinite(saved.orbitYaw)) orbit.yaw = saved.orbitYaw;
+      recording = null;
+      element("video-busy").hidden = true;
+      requestDraw();
+    }
+  }
+
+  element("video-record").addEventListener("click", recordVideo);
+  element("video-cancel").addEventListener("click", () => { if (recording) recording.cancel = true; });
+
   // ---------------- Trascina e rilascia i file sulla pagina
   let dragDepth = 0;
   const hasFiles = event => Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -2588,6 +2696,20 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Punto", "Point", "Σημείο"],
       ["Quota", "Height", "Υψόμετρο"],
       ["⬇ Esporta", "⬇ Export", "⬇ Εξαγωγή"],
+      ["Video", "Video", "Βίντεο"],
+      ["Durata giro", "Turn duration", "Διάρκεια περιστροφής"],
+      ["🎬 Registra video", "🎬 Record video", "🎬 Εγγραφή βίντεο"],
+      ["Il video segue tutto il percorso alla Velocità Play; nella Vista 3D fa un giro completo.", "The video follows the whole route at Play speed; in the 3D view it makes a full turn.", "Το βίντεο ακολουθεί όλη τη διαδρομή με την ταχύτητα αναπαραγωγής· στην προβολή 3D κάνει πλήρη περιστροφή."],
+      ["Annulla", "Cancel", "Άκυρο"],
+      ["Preparazione del video…", "Preparing the video…", "Προετοιμασία του βίντεο…"],
+      ["Chiusura del file video…", "Finishing the video file…", "Ολοκλήρωση του αρχείου βίντεο…"],
+      ["Video pronto: ", "Video ready: ", "Το βίντεο είναι έτοιμο: "],
+      ["Video annullato.", "Video cancelled.", "Το βίντεο ακυρώθηκε."],
+      ["Video non riuscito: ", "Video failed: ", "Το βίντεο απέτυχε: "],
+      ["Questo browser non può creare video MP4: usa Chrome, Edge o Safari aggiornati.", "This browser cannot create MP4 videos: use an up-to-date Chrome, Edge or Safari.", "Αυτός ο φυλλομετρητής δεν μπορεί να δημιουργήσει βίντεο MP4: χρησιμοποιήστε ενημερωμένο Chrome, Edge ή Safari."],
+      ["Questo browser non può creare video MP4 a questa risoluzione: prova 1080p o 720p.", "This browser cannot create MP4 videos at this resolution: try 1080p or 720p.", "Αυτός ο φυλλομετρητής δεν μπορεί να δημιουργήσει βίντεο MP4 σε αυτή την ανάλυση: δοκιμάστε 1080p ή 720p."],
+      ["Il video sarebbe più lungo di 15 minuti: aumenta la Velocità Play.", "The video would be longer than 15 minutes: increase the Play speed.", "Το βίντεο θα ξεπερνούσε τα 15 λεπτά: αυξήστε την ταχύτητα αναπαραγωγής."],
+      ["Libreria video non caricata (serve Internet).", "Video library not loaded (Internet needed).", "Η βιβλιοθήκη βίντεο δεν φορτώθηκε (χρειάζεται Internet)."],
       ["Rilascia qui i file .las o .laz", "Drop .las or .laz files here", "Αφήστε εδώ τα αρχεία .las ή .laz"],
       ["Puoi anche trascinare i file direttamente in questa pagina, anche dopo averne aperto uno.", "You can also drag files straight onto this page, even after opening one.", "Μπορείτε επίσης να σύρετε τα αρχεία απευθείας σε αυτή τη σελίδα, ακόμη και αφού ανοίξετε ένα."],
       ["Per aggiungere rilievi trascina file .las o .laz.", "To add surveys drag .las or .laz files.", "Για να προσθέσετε αποτυπώσεις σύρετε αρχεία .las ή .laz."],
@@ -2643,6 +2765,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Esportazione non riuscita: ", "Export failed: ", "Η εξαγωγή απέτυχε: "],
     ].sort((a, b) => b[0].length - a[0].length);
     const R = [
+      [/Registrazione… (\d+)%/g, "Recording… $1%", "Εγγραφή… $1%"],
       [/Correzione applicata: ([\d.,]+) m verso (\S+) · rotazione (-?[\d.,]+)°\./g, "Applied correction: $1 m towards $2 · rotation $3°.", "Εφαρμοσμένη διόρθωση: $1 m προς $2 · περιστροφή $3°."],
       [/L’ingresso del rilievo cade a ([\d.,]+) m verso (\S+) dal punto noto\./g, "The survey entrance lies $1 m towards $2 of the known point.", "Η είσοδος της αποτύπωσης βρίσκεται $1 m προς $2 από το γνωστό σημείο."],
       [/(towards|προς) (NO|SO|NE|SE|N|E|S|O)\b/g, (m, w, d) => w + " " + ({ NO: "NW", SO: "SW", O: "W" }[d] ?? d), (m, w, d) => w + " " + { N: "Β", NE: "ΒΑ", E: "Α", SE: "ΝΑ", S: "Ν", SO: "ΝΔ", O: "Δ", NO: "ΒΔ" }[d]],
