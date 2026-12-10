@@ -1043,7 +1043,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     for (let i = 1; i < route.length; i++) {
       const a = route[i - 1], b = route[i];
       let leg;
-      if (follow) {
+      if (follow && clearLine(a, b)) {
+        leg = straightLeg(a, b);
+      } else if (follow) {
         const from = keyAt(a), to = keyAt(b);
         const indices = from >= 0 && to >= 0 ? findPassage(footprint, from, to) : null;
         if (!indices) {
@@ -1059,14 +1061,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
         });
         leg = smoothLeg(leg, Math.max(2, Math.round(0.45 / (footprint.step * scale))));
       } else {
-        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        const count = Math.max(1, Math.min(650, Math.ceil(length * scale / 0.18)));
-        leg = Array.from({length: count + 1}, (_, j) => {
-          const ratio = j / count;
-          const [x, y, z] = a.map((value, axis) => value + ratio * (b[axis] - value));
-          const section = localSection(cells, cellWidth, x, y, scale);
-          return [x, y, section?.[0] ?? z, section?.[1] ?? null];
-        });
+        leg = straightLeg(a, b);
       }
       for (const point of leg) {
         const previous = points.at(-1);
@@ -1076,6 +1071,31 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       }
     }
     track = points.length > 1 ? points : [];
+  }
+
+  // Tratto dritto tra due clic, con fondo e volta stimati lungo la linea.
+  function straightLeg(a, b) {
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const count = Math.max(1, Math.min(650, Math.ceil(length * scale / 0.18)));
+    return Array.from({length: count + 1}, (_, j) => {
+      const ratio = j / count;
+      const [x, y, z] = a.map((value, axis) => value + ratio * (b[axis] - value));
+      const section = localSection(cells, cellWidth, x, y, scale);
+      return [x, y, section?.[0] ?? z, section?.[1] ?? null];
+    });
+  }
+
+  // Vero se la linea dritta tra due clic resta tutta dentro la scansione (vista in pianta):
+  // in quel caso «Segui il passaggio» non serve e il tratto resta dritto.
+  function clearLine(a, b) {
+    const { grid, width, height, open } = footprint;
+    const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (footprint.step * 0.5)));
+    for (let j = 0; j <= steps; j++) {
+      const t = j / steps;
+      const [col, row] = grid(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]));
+      if (col < 1 || row < 1 || col > width - 2 || row > height - 2 || !open[row * width + col]) return false;
+    }
+    return true;
   }
 
   // Ammorbidisce la scaletta della griglia (media mobile, estremi fissi) anche per quote e volta.
