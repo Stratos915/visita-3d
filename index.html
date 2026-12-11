@@ -126,6 +126,7 @@
           <button type="button" data-export="pts">PTS</button>
           <strong>Pianta e percorso</strong>
           <button type="button" data-export="dxf">DXF (pianta, percorso, misure)</button>
+          <button type="button" data-export="dxf-contorno">DXF solo contorno (linee)</button>
           <small class="muted">Coordinate reali del rilievo. Il sistema di riferimento (CRS) non viene incluso.</small>
         </div>
       </details>
@@ -2517,7 +2518,84 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     return new Blob(parts, { type: "text/plain;charset=utf-8" });
   }
 
-  function writeDxf() {
+  // Contorno della pianta: bordi tra celle piene e vuote della griglia del passaggio,
+  // uniti in linee chiuse, semplificati e ammorbiditi. Restituisce coordinate normalizzate.
+  function planOutline() {
+    const { width, height, open, step } = footprint;
+    const [cx, cy] = footprint.position(0);
+    const x0 = cx - step / 2, y0 = cy - step / 2;
+    const filled = (c, r) => c >= 0 && r >= 0 && c < width && r < height && open[r * width + c] === 1;
+    // Lati orientati con la parte piena a sinistra; chiave = vertice di partenza.
+    const edges = new Map();
+    const add = (a, b) => { const k = a[0] + "," + a[1]; if (!edges.has(k)) edges.set(k, []); edges.get(k).push(b); };
+    for (let r = 0; r < height; r++) {
+      for (let c = 0; c < width; c++) {
+        if (!filled(c, r)) continue;
+        if (!filled(c, r - 1)) add([c, r], [c + 1, r]);
+        if (!filled(c + 1, r)) add([c + 1, r], [c + 1, r + 1]);
+        if (!filled(c, r + 1)) add([c + 1, r + 1], [c, r + 1]);
+        if (!filled(c - 1, r)) add([c, r + 1], [c, r]);
+      }
+    }
+    const loops = [];
+    for (const [key, list] of edges) {
+      while (list.length) {
+        const start = key.split(",").map(Number);
+        const loop = [start];
+        let current = start, previous = null, next = list.pop();
+        for (let guard = 0; guard < 4_000_000; guard++) {
+          previous = current;
+          current = next;
+          if (current[0] === start[0] && current[1] === start[1]) break;
+          loop.push(current);
+          const options = edges.get(current[0] + "," + current[1]);
+          if (!options || !options.length) break;
+          // Nei vertici con due uscite si gira a sinistra, così le zone che si toccano in diagonale restano separate.
+          let pick = 0;
+          if (options.length > 1) {
+            const dx = current[0] - previous[0], dy = current[1] - previous[1];
+            pick = options.findIndex(o => (o[0] - current[0]) === -dy && (o[1] - current[1]) === dx);
+            if (pick < 0) pick = 0;
+          }
+          next = options.splice(pick, 1)[0];
+        }
+        if (loop.length >= 4) loops.push(loop.map(([c, r]) => [x0 + c * step, y0 + r * step]));
+      }
+    }
+    const area = loop => loop.reduce((sum, p, i) => { const q = loop[(i + 1) % loop.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
+    const minArea = 0.5 / (scale * scale);   // scarta i puntini isolati sotto 0,5 m²
+    const simplify = (points, tolerance) => {
+      if (points.length < 3) return points;
+      const keep = new Uint8Array(points.length); keep[0] = keep[points.length - 1] = 1;
+      const stack = [[0, points.length - 1]];
+      while (stack.length) {
+        const [a, b] = stack.pop();
+        const [ax, ay] = points[a], [bx, by] = points[b];
+        const length = Math.hypot(bx - ax, by - ay) || 1e-12;
+        let worst = -1, index = -1;
+        for (let i = a + 1; i < b; i++) {
+          const d = Math.abs((bx - ax) * (ay - points[i][1]) - (ax - points[i][0]) * (by - ay)) / length;
+          if (d > worst) { worst = d; index = i; }
+        }
+        if (worst > tolerance) { keep[index] = 1; stack.push([a, index], [index, b]); }
+      }
+      return points.filter((_, i) => keep[i]);
+    };
+    const smooth = loop => loop.flatMap((p, i) => {
+      const q = loop[(i + 1) % loop.length];
+      return [[0.75 * p[0] + 0.25 * q[0], 0.75 * p[1] + 0.25 * q[1]], [0.25 * p[0] + 0.75 * q[0], 0.25 * p[1] + 0.75 * q[1]]];
+    });
+    return loops.filter(loop => Math.abs(area(loop)) >= minArea).map(loop => {
+      // Linea chiusa: si divide nel punto più lontano dal primo e si semplificano le due metà.
+      let far = 0, best = -1;
+      loop.forEach((p, i) => { const d = Math.hypot(p[0] - loop[0][0], p[1] - loop[0][1]); if (d > best) { best = d; far = i; } });
+      const simple = [...simplify(loop.slice(0, far + 1), step * 0.8).slice(0, -1),
+        ...simplify([...loop.slice(far), loop[0]], step * 0.8).slice(0, -1)];
+      return simple.length >= 3 ? smooth(simple) : simple;
+    });
+  }
+
+  function writeDxf(outlineOnly = false) {
     const out = ["0", "SECTION", "2", "ENTITIES"];
     const f = n => n.toFixed(3);
     const point = (layer, [x, y, z]) => out.push("0", "POINT", "8", layer, "10", f(x), "20", f(y), "30", f(z));
@@ -2528,8 +2606,18 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       for (const [x, y, z] of points) out.push("0", "VERTEX", "8", layer, "10", f(x), "20", f(y), "30", f(z), "70", "32");
       out.push("0", "SEQEND", "8", layer);
     };
-    const step = Math.max(1, Math.ceil(samples.length / 100_000));
-    for (let i = 0; i < samples.length; i += step) point("NUVOLA", realPoint(samples[i].slice(0, 3)));
+    if (outlineOnly) {
+      const floor = (cloud.bounds[2][0] - (cloud.bounds[2][0] + cloud.bounds[2][1]) / 2) / scale;
+      for (const loop of planOutline()) {
+        const real = loop.map(([x, y]) => realPoint([x, y, floor]));
+        out.push("0", "POLYLINE", "8", "CONTORNO", "66", "1", "70", "9", "10", "0", "20", "0", "30", "0");
+        for (const [x, y, z] of real) out.push("0", "VERTEX", "8", "CONTORNO", "10", f(x), "20", f(y), "30", f(z), "70", "32");
+        out.push("0", "SEQEND", "8", "CONTORNO");
+      }
+    } else {
+      const step = Math.max(1, Math.ceil(samples.length / 100_000));
+      for (let i = 0; i < samples.length; i += step) point("NUVOLA", realPoint(samples[i].slice(0, 3)));
+    }
     polyline("PERCORSO", track.map(p => realPoint(p.slice(0, 3))));
     route.forEach((p, i) => {
       const real = realPoint(p);
@@ -2559,6 +2647,11 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       if (format === "dxf") {
         offerFile(base + "_pianta.dxf", writeDxf());
         report("DXF esportato: nuvola in pianta, percorso e misure.");
+        return;
+      }
+      if (format === "dxf-contorno") {
+        offerFile(base + "_contorno.dxf", writeDxf(true));
+        report("DXF esportato: contorno della pianta, percorso e misure.");
         return;
       }
       const points = exportPoints();
@@ -2778,6 +2871,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Libreria delle coordinate non caricata (serve Internet).", "Coordinate library not loaded (Internet needed).", "Η βιβλιοθήκη συντεταγμένων δεν φορτώθηκε (χρειάζεται Internet)."],
       ["Nuvola di punti", "Point cloud", "Νέφος σημείων"],
       ["Pianta e percorso", "Plan and route", "Κάτοψη και διαδρομή"],
+      ["DXF solo contorno (linee)", "DXF outline only (lines)", "DXF μόνο περίγραμμα (γραμμές)"],
+      ["DXF esportato: contorno della pianta, percorso e misure.", "DXF exported: plan outline, route and measurements.", "Το DXF εξήχθη: περίγραμμα κάτοψης, διαδρομή και μετρήσεις."],
       ["DXF (pianta, percorso, misure)", "DXF (plan, route, measures)", "DXF (κάτοψη, διαδρομή, μετρήσεις)"],
       ["Coordinate reali del rilievo. Il sistema di riferimento (CRS) non viene incluso.", "Real survey coordinates. The coordinate reference system (CRS) is not included.", "Πραγματικές συντεταγμένες της αποτύπωσης. Το σύστημα αναφοράς (CRS) δεν περιλαμβάνεται."],
       ["Esportazione in corso…", "Exporting…", "Εξαγωγή σε εξέλιξη…"],
