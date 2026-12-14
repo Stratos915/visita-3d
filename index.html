@@ -155,14 +155,11 @@
           </select></label>
           <label>Sistema di coordinate del rilievo <select id="map-crs">
             <option value="">— scegli —</option>
-            <option value="32632">UTM 32N · Italia ovest (EPSG:32632)</option>
-            <option value="32633">UTM 33N · Italia est (EPSG:32633)</option>
-            <option value="32634">UTM 34N · Grecia ovest (EPSG:32634)</option>
-            <option value="32635">UTM 35N · Grecia est, Rodi (EPSG:32635)</option>
-            <option value="2100">GGRS87 / Greek Grid (EPSG:2100)</option>
-            <option value="3003">Gauss-Boaga fuso Ovest (EPSG:3003)</option>
-            <option value="3004">Gauss-Boaga fuso Est (EPSG:3004)</option>
-            <option value="other">Altro codice EPSG…</option>
+            <option value="32632">WGS84 · UTM 32N · Italia ovest (EPSG:32632)</option>
+            <option value="32633">WGS84 · UTM 33N · Italia est (EPSG:32633)</option>
+            <option value="32634">WGS84 · UTM 34N · Grecia ovest (EPSG:32634)</option>
+            <option value="32635">WGS84 · UTM 35N · Grecia est, Rodi (EPSG:32635)</option>
+            <option value="other">Altro sistema (codice EPSG: Gauss-Boaga, GGRS87…)</option>
             <option value="local">Coordinate locali (posiziono a mano)</option>
           </select></label>
         </div>
@@ -173,10 +170,15 @@
           <button id="map-proj4-use" type="button">Usa</button>
         </div>
         <div class="row">
-          <label>Punto noto dell’ingresso (lat, lon) <input id="map-known" type="text" size="22" placeholder="36.4434, 28.2251"></label>
+          <label>Punto noto dell’ingresso <input id="map-known" type="text" size="26" placeholder="lat, lon (gradi) oppure E, N (metri)"></label>
           <button id="map-check" type="button">Calcola scostamento</button>
           <button id="map-apply" type="button">Sposta il rilievo sul punto noto</button>
         </div>
+        <div class="row">
+          <label>Secondo punto noto (ultimo punto del percorso) <input id="map-known2" type="text" size="26" placeholder="lat, lon (gradi) oppure E, N (metri)"></label>
+          <button id="map-two" type="button">Allinea su due punti</button>
+        </div>
+        <small class="muted">Gradi WGS84 come in Google Maps (lat, lon), oppure metri nel sistema del rilievo (E, N). Con due punti noti si correggono insieme spostamento e rotazione.</small>
         <div class="row">
           <label><input id="map-align" type="checkbox"> Allinea a mano (trascina il rilievo sulla mappa)</label>
           <label>Rotazione rilievo <input id="map-rot" type="number" step="0.5" value="0"> °</label>
@@ -2030,8 +2032,15 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     try {
       const proj4 = await loadProj4();
       const convert = proj4("WGS84", definition);
-      if (cloud && !convert.inverse(geoCenter()).every(Number.isFinite)) throw Error();
+      const ll = cloud ? convert.inverse(geoCenter()) : [0, 0];
+      if (cloud && !ll.every(Number.isFinite)) throw Error();
       geo.convert = convert;
+      const zone = /\+zone=(\d+)/.exec(definition), lon0 = /\+lon_0=(-?[\d.]+)/.exec(definition);
+      const middle = zone ? -183 + 6 * Number(zone[1]) : lon0 ? Number(lon0[1]) : null;
+      if (cloud && middle !== null && (Math.abs(ll[0] - middle) > 6 || Math.abs(ll[1]) > 84)) {
+        geo.check = (geo.check ? geo.check + " " : "") + "Attenzione: con questo sistema il rilievo cadrebbe a lat " + ll[1].toFixed(4) + ", lon " + ll[0].toFixed(4) +
+          ", fuori dalla zona del sistema. Il file usa probabilmente un altro sistema (Scaniverse esporta in WGS84 / UTM).";
+      }
     } catch (error) {
       geo.convert = null;
       element("map-info").textContent = error.message || "Definizione proj4 non valida.";
@@ -2131,11 +2140,15 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     if (!element("map-info")) return;
     const parts = [];
     if (!geo.convert) {
-      parts.push(element("map-crs").value === "local"
+      const choice = element("map-crs").value;
+      parts.push(choice === "local"
         ? "Scrivi le coordinate dell’ingresso (da Google Maps) e premi «Sposta il rilievo sul punto noto»."
+        : knownCrs[choice] ? "Sistema del rilievo: EPSG:" + choice + (geo.fileCrs === choice ? " (letto dal file)" : "") + ". Scegli uno sfondo per vedere la mappa."
         : "Scegli il sistema di coordinate del rilievo.");
     } else {
-      const shift = [geo.d[0] - geo.d0[0], geo.d[1] - geo.d0[1]], size = Math.hypot(...shift);
+      // Spostamento dell'ingresso (o del centro, senza percorso) rispetto alla posizione originale.
+      const v = route.length ? [route[0][0] * scale, route[0][1] * scale] : [0, 0], r = rotate(v, radians(geo.rot));
+      const shift = [geo.d[0] + r[0] - geo.d0[0] - v[0], geo.d[1] + r[1] - geo.d0[1] - v[1]], size = Math.hypot(...shift);
       parts.push(size < 0.005 && !geo.rot ? "Nessuna correzione applicata."
         : "Correzione applicata: " + number.format(size) + " m verso " + compass(...shift) + " · rotazione " + number.format(geo.rot) + "°.");
     }
@@ -2143,19 +2156,25 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     element("map-info").textContent = parts.join(" ");
   }
 
-  function knownPoint() {
-    const match = /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(element("map-known").value);
-    const lat = match && Number(match[1]), lon = match && Number(match[2]);
-    if (!match || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
-      geo.check = "Coordinate non valide: scrivi lat, lon (per esempio 36.4434, 28.2251).";
-      return null;
-    }
+  // Punto noto in gradi WGS84 (lat, lon) oppure in metri nel sistema del rilievo (E, N).
+  async function knownPoint(id = "map-known") {
+    const match = /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(element(id).value);
+    if (!match) { geo.check = "Coordinate non valide: scrivi lat, lon in gradi (es. 43.8213, 12.7120) oppure E, N in metri."; return null; }
+    const a = Number(match[1]), b = Number(match[2]);
     if (!route.length) { geo.check = "Imposta prima l’Ingresso del percorso (primo clic in pianta)."; return null; }
-    return [lon, lat];
+    if (Math.abs(a) > 180 || Math.abs(b) > 180) {
+      if (element("map-crs").value === "local") { geo.check = "In coordinate locali scrivi il punto noto in gradi (lat, lon)."; return null; }
+      if (!(await ensureCrs())) return null;
+      const lonLat = geo.convert.inverse([a, b]);
+      if (!lonLat.every(Number.isFinite)) { geo.check = "Coordinate non valide: scrivi lat, lon in gradi (es. 43.8213, 12.7120) oppure E, N in metri."; return null; }
+      return lonLat;
+    }
+    if (Math.abs(a) > 85) { geo.check = "Coordinate non valide: scrivi lat, lon in gradi (es. 43.8213, 12.7120) oppure E, N in metri."; return null; }
+    return [b, a];
   }
 
   async function checkOffset() {
-    const lonLat = knownPoint();
+    const lonLat = await knownPoint();
     if (lonLat && await ensureCrs()) {
       const known = geo.convert.forward(lonLat), entrance = surveyToCrs(route[0]);
       const dx = entrance[0] - known[0], dy = entrance[1] - known[1];
@@ -2166,7 +2185,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   }
 
   async function applyKnownPoint() {
-    const lonLat = knownPoint();
+    const lonLat = await knownPoint();
     if (!lonLat) { updateGeoInfo(); return; }
     if (element("map-crs").value === "local") {
       const zone = Math.floor((lonLat[0] + 180) / 6) + 1;
@@ -2182,6 +2201,39 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       geo.d = [geo.d[0] + known[0] - entrance[0], geo.d[1] + known[1] - entrance[1]];
       geo.check = "Rilievo spostato sul punto noto.";
     }
+    if (geo.base === "none") { geo.base = "osm"; element("map-base").value = "osm"; }
+    background = null;
+    paintPlan();
+    updateGeoInfo();
+  }
+
+  // Allineamento su due punti noti: l'ingresso (primo punto del percorso) e l'ultimo punto del percorso.
+  async function alignTwoPoints() {
+    if (route.length < 2) {
+      geo.check = "Per allineare su due punti traccia prima il percorso: ingresso e almeno un secondo punto.";
+      updateGeoInfo(); return;
+    }
+    const first = await knownPoint("map-known"); if (!first) { updateGeoInfo(); return; }
+    const second = await knownPoint("map-known2"); if (!second) { updateGeoInfo(); return; }
+    if (element("map-crs").value === "local") {
+      const zone = Math.floor((first[0] + 180) / 6) + 1;
+      if (!(await setCrs(utm(zone) + (first[1] < 0 ? " +south" : "")))) return;
+    } else if (!(await ensureCrs())) return;
+    const k1 = geo.convert.forward(first), k2 = geo.convert.forward(second);
+    const v1 = [route[0][0] * scale, route[0][1] * scale], v2 = [route.at(-1)[0] * scale, route.at(-1)[1] * scale];
+    const known = Math.hypot(k2[0] - k1[0], k2[1] - k1[1]), measured = Math.hypot(v2[0] - v1[0], v2[1] - v1[1]);
+    if (known < 0.5) { geo.check = "I due punti noti sono troppo vicini (meno di 50 cm)."; updateGeoInfo(); return; }
+    let angle = (Math.atan2(k2[1] - k1[1], k2[0] - k1[0]) - Math.atan2(v2[1] - v1[1], v2[0] - v1[0])) * 180 / Math.PI;
+    angle = ((angle + 540) % 360) - 180;
+    geo.rot = Math.round(angle * 10) / 10;
+    element("map-rot").value = String(geo.rot);
+    const r = rotate(v1, radians(geo.rot)), c = geoCenter();
+    geo.d = [k1[0] - c[0] - r[0], k1[1] - c[1] - r[1]];
+    if (element("map-crs").value === "local") geo.d0 = geo.d.slice();
+    const difference = known - measured;
+    geo.check = "Rilievo allineato su due punti: rotazione " + number.format(geo.rot) + "°; distanza tra i due punti " + number.format(measured) +
+      " m nel rilievo e " + number.format(known) + " m tra i punti noti (differenza " + number.format(difference) + " m).";
+    if (Math.abs(difference) > Math.max(1, known * 0.05)) geo.check += " Controlla i punti noti: la distanza non corrisponde a quella del rilievo.";
     if (geo.base === "none") { geo.base = "osm"; element("map-base").value = "osm"; }
     background = null;
     paintPlan();
@@ -2210,7 +2262,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   function geoOnCloud() {
     if (!element("map-crs").value) {
       const code = /EPSG:(\d+)/.exec(cloud.crs?.description ?? "")?.[1];
-      if (code && knownCrs[code]) element("map-crs").value = code;
+      geo.fileCrs = code ?? null;
+      if (code && knownCrs[code] && element("map-crs").querySelector('option[value="' + code + '"]')) element("map-crs").value = code;
       else if (code) { element("map-crs").value = "other"; element("map-other").hidden = false; element("map-epsg").value = code; }
     }
     if (geo.base !== "none" && !geo.convert) ensureCrs();
@@ -2228,6 +2281,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     element("map-other").hidden = choice !== "other";
     geo.convert = null; geo.d = [0, 0]; geo.d0 = [0, 0]; geo.rot = 0; geo.check = "";
     element("map-rot").value = "0";
+    if (geo.fileCrs && choice !== geo.fileCrs && choice !== "other") geo.check = "Il file del rilievo dichiara EPSG:" + geo.fileCrs + ".";
     if (knownCrs[choice]) await setCrs(knownCrs[choice]);
     background = null;
     paintPlan();
@@ -2253,6 +2307,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   });
   element("map-check").addEventListener("click", checkOffset);
   element("map-apply").addEventListener("click", applyKnownPoint);
+  element("map-two").addEventListener("click", alignTwoPoints);
   element("map-align").addEventListener("change", event => { geo.align = event.target.checked; });
   element("map-rot").addEventListener("change", event => setSurveyRotation(event.target.valueAsNumber));
   element("map-opacity").addEventListener("input", event => { geo.opacity = event.target.valueAsNumber; paintPlan(); });
@@ -2861,7 +2916,17 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Scegli il sistema di coordinate del rilievo.", "Choose the survey coordinate system.", "Επιλέξτε το σύστημα συντεταγμένων της αποτύπωσης."],
       ["Scrivi le coordinate dell’ingresso (da Google Maps) e premi «Sposta il rilievo sul punto noto».", "Type the entrance coordinates (from Google Maps) and press «Move the survey to the known point».", "Γράψτε τις συντεταγμένες της εισόδου (από το Google Maps) και πατήστε «Μετακίνηση της αποτύπωσης στο γνωστό σημείο»."],
       ["Nessuna correzione applicata.", "No correction applied.", "Δεν εφαρμόστηκε διόρθωση."],
-      ["Coordinate non valide: scrivi lat, lon (per esempio 36.4434, 28.2251).", "Invalid coordinates: type lat, lon (for example 36.4434, 28.2251).", "Μη έγκυρες συντεταγμένες: γράψτε lat, lon (για παράδειγμα 36.4434, 28.2251)."],
+      ["Coordinate non valide: scrivi lat, lon in gradi (es. 43.8213, 12.7120) oppure E, N in metri.", "Invalid coordinates: type lat, lon in degrees (e.g. 43.8213, 12.7120) or E, N in metres.", "Μη έγκυρες συντεταγμένες: γράψτε lat, lon σε μοίρες (π.χ. 43.8213, 12.7120) ή E, N σε μέτρα."],
+      ["In coordinate locali scrivi il punto noto in gradi (lat, lon).", "In local coordinates type the known point in degrees (lat, lon).", "Σε τοπικές συντεταγμένες γράψτε το γνωστό σημείο σε μοίρες (lat, lon)."],
+      ["Per allineare su due punti traccia prima il percorso: ingresso e almeno un secondo punto.", "To align on two points first draw the route: entrance and at least one more point.", "Για ευθυγράμμιση σε δύο σημεία χαράξτε πρώτα τη διαδρομή: είσοδο και τουλάχιστον ένα ακόμη σημείο."],
+      ["I due punti noti sono troppo vicini (meno di 50 cm).", "The two known points are too close (less than 50 cm).", "Τα δύο γνωστά σημεία είναι πολύ κοντά (λιγότερο από 50 cm)."],
+      [" Controlla i punti noti: la distanza non corrisponde a quella del rilievo.", " Check the known points: the distance does not match the survey.", " Ελέγξτε τα γνωστά σημεία: η απόσταση δεν αντιστοιχεί στην αποτύπωση."],
+      ["Secondo punto noto (ultimo punto del percorso)", "Second known point (last route point)", "Δεύτερο γνωστό σημείο (τελευταίο σημείο διαδρομής)"],
+      ["Allinea su due punti", "Align on two points", "Ευθυγράμμιση σε δύο σημεία"],
+      ["Punto noto dell’ingresso", "Known entrance point", "Γνωστό σημείο εισόδου"],
+      ["lat, lon (gradi) oppure E, N (metri)", "lat, lon (degrees) or E, N (metres)", "lat, lon (μοίρες) ή E, N (μέτρα)"],
+      ["Gradi WGS84 come in Google Maps (lat, lon), oppure metri nel sistema del rilievo (E, N). Con due punti noti si correggono insieme spostamento e rotazione.", "WGS84 degrees as in Google Maps (lat, lon), or metres in the survey system (E, N). With two known points both shift and rotation are corrected.", "Μοίρες WGS84 όπως στο Google Maps (lat, lon), ή μέτρα στο σύστημα της αποτύπωσης (E, N). Με δύο γνωστά σημεία διορθώνονται μαζί μετατόπιση και περιστροφή."],
+      ["Altro sistema (codice EPSG: Gauss-Boaga, GGRS87…)", "Other system (EPSG code: Gauss-Boaga, GGRS87…)", "Άλλο σύστημα (κωδικός EPSG: Gauss-Boaga, ΕΓΣΑ87…)"],
       ["Imposta prima l’Ingresso del percorso (primo clic in pianta).", "First set the route Entrance (first click on the plan).", "Ορίστε πρώτα την Είσοδο της διαδρομής (πρώτο κλικ στην κάτοψη)."],
       ["L’ingresso del rilievo coincide con il punto noto.", "The survey entrance matches the known point.", "Η είσοδος της αποτύπωσης συμπίπτει με το γνωστό σημείο."],
       ["Rilievo posizionato sul punto noto.", "Survey placed on the known point.", "Η αποτύπωση τοποθετήθηκε στο γνωστό σημείο."],
@@ -2880,6 +2945,11 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Esportazione non riuscita: ", "Export failed: ", "Η εξαγωγή απέτυχε: "],
     ].sort((a, b) => b[0].length - a[0].length);
     const R = [
+      [/Attenzione: con questo sistema il rilievo cadrebbe a lat (-?[\d.]+), lon (-?[\d.]+), fuori dalla zona del sistema\. Il file usa probabilmente un altro sistema \(Scaniverse esporta in WGS84 \/ UTM\)\./g, "Warning: with this system the survey would fall at lat $1, lon $2, outside the system's zone. The file probably uses another system (Scaniverse exports in WGS84 / UTM).", "Προσοχή: με αυτό το σύστημα η αποτύπωση θα έπεφτε σε lat $1, lon $2, εκτός της ζώνης του συστήματος. Το αρχείο μάλλον χρησιμοποιεί άλλο σύστημα (το Scaniverse εξάγει σε WGS84 / UTM)."],
+      [/Sistema del rilievo: (EPSG:\d+) \(letto dal file\)\. Scegli uno sfondo per vedere la mappa\./g, "Survey system: $1 (read from the file). Choose a background to see the map.", "Σύστημα αποτύπωσης: $1 (από το αρχείο). Επιλέξτε υπόβαθρο για να δείτε τον χάρτη."],
+      [/Sistema del rilievo: (EPSG:\d+)\. Scegli uno sfondo per vedere la mappa\./g, "Survey system: $1. Choose a background to see the map.", "Σύστημα αποτύπωσης: $1. Επιλέξτε υπόβαθρο για να δείτε τον χάρτη."],
+      [/Il file del rilievo dichiara (EPSG:\d+)\./g, "The survey file declares $1.", "Το αρχείο της αποτύπωσης δηλώνει $1."],
+      [/Rilievo allineato su due punti: rotazione (-?[\d.,]+)°; distanza tra i due punti ([\d.,]+) m nel rilievo e ([\d.,]+) m tra i punti noti \(differenza (-?[\d.,]+) m\)\./g, "Survey aligned on two points: rotation $1°; distance between the two points $2 m in the survey and $3 m between the known points (difference $4 m).", "Η αποτύπωση ευθυγραμμίστηκε σε δύο σημεία: περιστροφή $1°· απόσταση μεταξύ των δύο σημείων $2 m στην αποτύπωση και $3 m μεταξύ των γνωστών σημείων (διαφορά $4 m)."],
       [/Registrazione… (\d+)%/g, "Recording… $1%", "Εγγραφή… $1%"],
       [/Correzione applicata: ([\d.,]+) m verso (\S+) · rotazione (-?[\d.,]+)°\./g, "Applied correction: $1 m towards $2 · rotation $3°.", "Εφαρμοσμένη διόρθωση: $1 m προς $2 · περιστροφή $3°."],
       [/L’ingresso del rilievo cade a ([\d.,]+) m verso (\S+) dal punto noto\./g, "The survey entrance lies $1 m towards $2 of the known point.", "Η είσοδος της αποτύπωσης βρίσκεται $1 m προς $2 από το γνωστό σημείο."],
