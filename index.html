@@ -80,12 +80,12 @@
 <body>
 <div id="fs-bar"><button id="fs-menu" type="button" aria-expanded="false">☰ Menu</button><button id="fs-exit" type="button">✕ Esci dallo schermo intero</button></div>
 <div id="video-busy" hidden><p id="video-status">Preparazione del video…</p><button id="video-cancel" type="button">Annulla</button></div>
-<div id="drop-hint" hidden>Rilascia qui i file .las o .laz</div>
+<div id="drop-hint" hidden>Rilascia qui i file .las, .laz, .csx o .csz</div>
 <header id="heading"><h1 id="title">Visita 3D a quota occhi</h1><p id="count" class="muted" hidden></p></header>
 <nav id="files-bar" aria-label="Rilievi aperti" hidden>
   <div class="row">
     <div id="files-tabs" class="row" role="tablist"></div>
-    <label class="picker" for="add-files">＋ Aggiungi file</label><input id="add-files" class="visually-hidden" type="file" accept=".las,.laz" multiple>
+    <label class="picker" for="add-files">＋ Aggiungi file</label><input id="add-files" class="visually-hidden" type="file" accept=".las,.laz,.csx,.csz" multiple>
     <button id="close-file" type="button">✕ Chiudi</button>
     <button id="close-all" type="button">Chiudi tutto</button>
     <label id="tint-label" hidden><input id="tint" type="checkbox" checked> Colora per file</label>
@@ -95,8 +95,8 @@
 <section id="load" aria-label="Apri un rilievo">
   <div id="setup">
     <div id="choose">
-      <p><label for="source">Seleziona uno o più rilievi <strong>.las</strong> o <strong>.laz</strong> (anche COPC).</label></p>
-      <input id="source" type="file" accept=".las,.laz,.html" multiple>
+      <p><label for="source">Seleziona uno o più rilievi <strong>.las</strong> o <strong>.laz</strong> (anche COPC), oppure un rilievo DistoX salvato in cSurvey o TopoDroid (<strong>.csx</strong>, <strong>.csz</strong>).</label></p>
+      <input id="source" type="file" accept=".las,.laz,.csx,.csz,.html" multiple>
       <p><small>Puoi anche trascinare i file direttamente in questa pagina, anche dopo averne aperto uno.</small></p>
       <p><small>Il file viene letto sul tuo computer e non viene caricato da nessuna parte (serve Internet solo per aprire la pagina).</small></p>
     </div>
@@ -480,6 +480,193 @@ async function readLasCloud(file, report) {
   return { meta, bytes };
 }
 </script>
+<script id="csurvey-reader">// Rilievi DistoX salvati in cSurvey (.csx, oppure .csz compresso) e file .csx esportati da TopoDroid.
+// La poligonale diventa una nuvola di punti: battute (colorate per quota), splay e sezioni LRUD.
+async function readZipXml(file) {
+  const size = file.size, tail = new DataView(await file.slice(Math.max(0, size - 65557)).arrayBuffer());
+  let end = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  if (end < 0) throw Error("Il file .csz non è un archivio valido.");
+  const count = tail.getUint16(end + 10, true), dirSize = tail.getUint32(end + 12, true), dirStart = tail.getUint32(end + 16, true);
+  const dir = new DataView(await file.slice(dirStart, dirStart + dirSize).arrayBuffer());
+  const entries = [];
+  for (let i = 0, p = 0; i < count && p + 46 <= dir.byteLength; i++) {
+    if (dir.getUint32(p, true) !== 0x02014b50) break;
+    const nameLength = dir.getUint16(p + 28, true), extra = dir.getUint16(p + 30, true), comment = dir.getUint16(p + 32, true);
+    entries.push({
+      method: dir.getUint16(p + 10, true), packed: dir.getUint32(p + 20, true), local: dir.getUint32(p + 42, true),
+      name: new TextDecoder().decode(new Uint8Array(dir.buffer, p + 46, nameLength)),
+    });
+    p += 46 + nameLength + extra + comment;
+  }
+  const entry = entries.find(e => /(^|\/)_data\.xml$/i.test(e.name)) ?? entries.find(e => /\.(xml|csx)$/i.test(e.name));
+  if (!entry) throw Error("Nel file .csz non c’è il rilievo cSurvey.");
+  const head = new DataView(await file.slice(entry.local, entry.local + 30).arrayBuffer());
+  const start = entry.local + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+  const packed = file.slice(start, start + entry.packed);
+  if (entry.method === 0) return packed.text();
+  if (entry.method !== 8 || typeof DecompressionStream !== "function") throw Error("Questo browser non riesce ad aprire il file .csz: aggiornalo, oppure salva il rilievo come .csx.");
+  return new Response(packed.stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+}
+
+// Gradi WGS84 → UTM (formule di Krüger, precisione millimetrica).
+function latLonToUtm(lat, lon, zone) {
+  const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996, n = f / (2 - f), rad = Math.PI / 180;
+  const A = a / (1 + n) * (1 + n * n / 4 + n ** 4 / 64);
+  const al = [n / 2 - 2 * n * n / 3 + 5 * n ** 3 / 16, 13 * n * n / 48 - 3 * n ** 3 / 5, 61 * n ** 3 / 240];
+  const phi = lat * rad, dl = (lon - (zone * 6 - 183)) * rad, e = 2 * Math.sqrt(n) / (1 + n);
+  const t = Math.sinh(Math.atanh(Math.sin(phi)) - e * Math.atanh(e * Math.sin(phi)));
+  const xi = Math.atan2(t, Math.cos(dl)), eta = Math.atanh(Math.sin(dl) / Math.sqrt(1 + t * t));
+  let x = eta, y = xi;
+  for (let j = 1; j <= 3; j++) {
+    x += al[j - 1] * Math.cos(2 * j * xi) * Math.sinh(2 * j * eta);
+    y += al[j - 1] * Math.sin(2 * j * xi) * Math.cosh(2 * j * eta);
+  }
+  return [500000 + k0 * A * x, (lat < 0 ? 10000000 : 0) + k0 * A * y];
+}
+
+async function readCSurveyCloud(file, report) {
+  report("Lettura del rilievo cSurvey…");
+  const text = /\.csz$/i.test(file.name) ? await readZipXml(file) : await file.text();
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.querySelector("parsererror") || doc.documentElement.nodeName.toLowerCase() !== "csurvey") throw Error("Il file non è un rilievo cSurvey valido.");
+  const root = doc.documentElement, num = value => Number.parseFloat(String(value ?? "").replace(",", "."));
+  const child = (node, name) => node ? Array.from(node.children).find(c => c.nodeName === name) : undefined;
+  const properties = child(root, "properties");
+  const segments = Array.from(child(child(root, "segments"), "segment") ? child(root, "segments").children : [])
+    .filter(s => s.nodeName === "segment" && s.getAttribute("from") && s.getAttribute("to"));
+  if (!segments.length) throw Error("Il rilievo cSurvey non contiene battute.");
+
+  // Stazioni: prima le coordinate calcolate da cSurvey, altrimenti si calcola la poligonale qui.
+  const stations = new Map(); // nome → [lat, lon, quota] oppure [E, N, quota] locali
+  let geographic = true, computed = false;
+  const calc = child(child(root, "calculate"), "ts");
+  for (const t of calc ? Array.from(calc.children) : []) {
+    const c = child(t, "coord");
+    if (c && Number.isFinite(num(c.getAttribute("lat")))) stations.set(t.getAttribute("n"), [num(c.getAttribute("lat")), num(c.getAttribute("lon")), num(c.getAttribute("alt"))]);
+  }
+  if (stations.size < 2) {
+    stations.clear();
+    computed = true;
+    const origin = properties?.getAttribute("origin") || segments[0].getAttribute("from");
+    const trig = Array.from(child(root, "trigpoints")?.children ?? []).find(t => t.getAttribute("name") === origin);
+    const gps = child(trig, "coordinate");
+    const lat0 = num(gps?.getAttribute("latv")), lon0 = num(gps?.getAttribute("longv")), alt0 = num(gps?.getAttribute("altv"));
+    geographic = Number.isFinite(lat0) && Number.isFinite(lon0);
+    const declination = properties?.getAttribute("declinationenabled") === "1" ? num(properties.getAttribute("declination")) || 0 : 0;
+    const links = new Map();
+    for (const s of segments) {
+      const d = child(child(s, "data"), "data");
+      const [dist, inc, bear] = d ? ["d", "i", "b"].map(k => num(d.getAttribute(k)))
+        : [num(s.getAttribute("distance")), num(s.getAttribute("inclination")), num(s.getAttribute("bearing")) + declination];
+      if (![dist, inc, bear].every(Number.isFinite)) continue;
+      const h = dist * Math.cos(inc * Math.PI / 180), v = [h * Math.sin(bear * Math.PI / 180), h * Math.cos(bear * Math.PI / 180), dist * Math.sin(inc * Math.PI / 180)];
+      const a = s.getAttribute("from"), b = s.getAttribute("to");
+      if (!links.has(a)) links.set(a, []);
+      if (!links.has(b)) links.set(b, []);
+      links.get(a).push([b, v]);
+      links.get(b).push([a, v.map(x => -x)]);
+    }
+    const local = new Map([[origin, [0, 0, 0]]]), queue = [origin];
+    while (queue.length) {
+      const here = queue.shift(), p = local.get(here);
+      for (const [next, v] of links.get(here) ?? []) if (!local.has(next)) { local.set(next, p.map((x, k) => x + v[k])); queue.push(next); }
+    }
+    const R = 6371008.8, cos0 = Math.cos((geographic ? lat0 : 0) * Math.PI / 180);
+    for (const [name, [e, n, z]] of local) {
+      stations.set(name, geographic
+        ? [lat0 + n / R * 180 / Math.PI, lon0 + e / (R * cos0) * 180 / Math.PI, (Number.isFinite(alt0) ? alt0 : 0) + z]
+        : [e, n, z]);
+    }
+  }
+  if (stations.size < 2) throw Error("Le stazioni del rilievo cSurvey non sono collegate tra loro.");
+
+  // Posizioni in metri: UTM se il rilievo è georiferito, altrimenti coordinate locali.
+  let zone = null;
+  if (geographic) {
+    const lons = Array.from(stations.values(), s => s[1]).sort((x, y) => x - y);
+    zone = Math.floor((lons[lons.length >> 1] + 180) / 6) + 1;
+  }
+  const xyz = new Map();
+  for (const [name, [a, b, z]] of stations) xyz.set(name, geographic ? [...latLonToUtm(a, b, zone), z] : [a, b, z]);
+
+  report("Costruzione della nuvola dalla poligonale…");
+  const points = []; // [x, y, z, tipo] tipo 0 battuta, 1 splay, 2 parete
+  const line = (p, q, step, kind) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) / step));
+    for (let j = 0; j <= n; j++) points.push([p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n, p[2] + (q[2] - p[2]) * j / n, kind]);
+  };
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+  const blob = (p, radius, count, kind) => { for (let j = 0; j < count; j++) points.push([p[0] + random() * radius, p[1] + random() * radius, p[2] + random() * radius, kind]); };
+  let shots = 0, splays = 0, lrud = 0, length = 0;
+  for (const s of segments) {
+    const p = xyz.get(s.getAttribute("from")), q = xyz.get(s.getAttribute("to"));
+    if (!p || !q) continue;
+    const isSplay = s.getAttribute("splay") === "1" || /\(\d+\)$/.test(s.getAttribute("to"));
+    if (isSplay) { line(p, q, 0.15, 1); blob(q, 0.08, 40, 2); splays++; continue; }
+    const d = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+    if (!d) continue;
+    line(p, q, 0.05, 0);
+    shots++; length += d;
+    const [l, r, u, dn] = ["l", "r", "u", "d"].map(k => num(s.getAttribute(k)));
+    if ([l, r, u, dn].some(v => v > 0)) {
+      // Sezione LRUD sulla stazione di partenza: ellisse perpendicolare alla battuta.
+      const hx = q[0] - p[0], hy = q[1] - p[1], hl = Math.hypot(hx, hy) || 1, side = [hy / hl, -hx / hl];
+      const L = l > 0 ? l : 0, Rr = r > 0 ? r : 0, U = u > 0 ? u : 0, D = dn > 0 ? dn : 0;
+      for (let j = 0; j < 160; j++) {
+        const angle = j / 160 * 2 * Math.PI, c = Math.cos(angle), sn = Math.sin(angle);
+        const w = c >= 0 ? Rr * c : L * c, h = sn >= 0 ? U * sn : D * sn;
+        points.push([p[0] + side[0] * w, p[1] + side[1] * w, p[2] + h, 2]);
+      }
+      lrud++;
+    }
+  }
+  if (points.length < 2) throw Error("Il rilievo cSurvey non ha battute collegate a stazioni con coordinate.");
+  const shown = Math.min(points.length, maxPreviewPoints);
+  const bounds = [0, 1, 2].map(axis => {
+    let low = Infinity, high = -Infinity;
+    for (const p of points) { low = Math.min(low, p[axis]); high = Math.max(high, p[axis]); }
+    return [low, high];
+  });
+  const width = Math.max(...bounds.map(([a, b]) => b - a)) || 1, center = bounds.map(([a, b]) => (a + b) / 2);
+  const bytes = new Uint8Array(16 + shown * 16), data = new DataView(bytes.buffer);
+  crypto.getRandomValues(bytes.subarray(0, 16));
+  const palette = [[52, 101, 214], [45, 181, 222], [78, 201, 145], [226, 198, 83], [255, 236, 153]];
+  const step = points.length / shown;
+  for (let i = 0; i < shown; i++) {
+    const p = points[Math.floor(i * step)], o = 16 + 16 * i;
+    for (let axis = 0; axis < 3; axis++) data.setFloat32(o + 4 * axis, (p[axis] - center[axis]) / width, true);
+    let rgb;
+    if (p[3] === 1) rgb = [150, 160, 175];
+    else if (p[3] === 2) rgb = [245, 245, 240];
+    else {
+      const value = Math.min(1, Math.max(0, (p[2] - bounds[2][0]) / ((bounds[2][1] - bounds[2][0]) || 1))) * (palette.length - 1);
+      const low = Math.min(palette.length - 2, Math.floor(value)), weight = value - low;
+      rgb = [0, 1, 2].map(c => Math.round(palette[low][c] * (1 - weight) + palette[low + 1][c] * weight));
+    }
+    bytes[o + 12] = rgb[0]; bytes[o + 13] = rgb[1]; bytes[o + 14] = rgb[2]; bytes[o + 15] = 255;
+  }
+  const crs = geographic
+    ? { status: "uncertain", description: "EPSG:" + (32600 + zone) + " (WGS84 / UTM " + zone + "N, dalla posizione GPS del rilievo)." }
+    : { status: "absent", description: "Assente. Vista in coordinate locali." };
+  const fmt = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 0 });
+  return {
+    meta: {
+      file_name: file.name, file_format: "cSurvey (DistoX)", point_count: points.length, points_shown: shown, bounds, scale: width,
+      has_rgb: true, has_intensity: false, crs, attributes: ["poligonale", "splay", "LRUD"],
+      color_label: "Poligonale per quota · splay grigi · pareti bianche",
+      survey_info: fmt.format(shots) + " battute · " + fmt.format(length) + " m di poligonale · " + splays + " splay · " + lrud + " sezioni LRUD" +
+        (computed ? " · poligonale ricalcolata senza chiusura degli anelli" : ""),
+      data_token: Array.from(bytes.subarray(0, 16), x => x.toString(16).padStart(2, "0")).join(""),
+      data_file: shown > maxInlinePoints ? "punti.bin" : null,
+    },
+    bytes,
+  };
+}
+
+const readSurveyCloud = (file, report) => /\.cs[xz]$/i.test(file.name) ? readCSurveyCloud(file, report) : readLasCloud(file, report);
+</script>
 <script id="tunnel-route">// Approximate the accessible corridor from the scan's horizontal footprint.
 function makeFootprint(samples, limits, scale) {
   const [left, bottom, right, top] = limits;
@@ -676,6 +863,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   const view = element("view");
   const route = [];
   const walkingSpeed = 1.25;
+  const surveyFile = /\.(la[sz]|cs[xz])$/i;
   const number = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 2 });
   let cloud, pointBytes, samples, limits, cells, scale, cellWidth, pending;
   let footprint, sections, track = [], trackError = "";
@@ -785,7 +973,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Formato", cloud.file_format],
       ["Punti visualizzati", element("count").textContent],
       ...cloud.bounds.map(([low, high], i) => ["XYZ"[i], number.format(low) + " → " + number.format(high)]),
-      ["Colori", cloud.has_rgb ? "RGB del rilievo" : "Per quota Z"],
+      ["Colori", cloud.color_label ?? (cloud.has_rgb ? "RGB del rilievo" : "Per quota Z")],
+      ["Rilievo", cloud.survey_info],
       ["Intensità", cloud.has_intensity ? "Disponibile" : "Assente"],
       ["CRS", crs.description],
       ["Attributi", cloud.attributes?.join(", ")],
@@ -1331,7 +1520,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     byId("cloud-metadata").textContent = JSON.stringify({...cloud, visit: visitOptions}).replace(/</g, "\\u003c");
     const bytes = new Uint8Array(pointBytes.buffer, pointBytes.byteOffset - 16, pointBytes.byteLength + 16);
     byId("cloud-points").textContent = cloud.data_file ? "" : bytesToBase64(bytes);
-    for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader"]) byId(id)?.remove();
+    for (const id of ["laz-source", "laz-wasm", "laz-license", "las-reader", "csurvey-reader"]) byId(id)?.remove();
     for (const id of ["editor", "tour", "count", "data-choice", "status", "sample-count", "measure-box", "files-bar"]) byId(id).hidden = true;
     byId("export-menu").removeAttribute("open");
     copy.querySelector("body").classList.remove("full", "menu-closed");
@@ -1375,9 +1564,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   element("source").addEventListener("change", async event => {
     const chosen = Array.from(event.target.files);
     event.target.value = "";
-    if (chosen.length > 1 || (chosen.length === 1 && /\.la[sz]$/i.test(chosen[0].name))) {
-      if (chosen.every(f => /\.la[sz]$/i.test(f.name))) { await addFiles(chosen, event.target); return; }
-      report("Per aprire più file scegli solo file .las o .laz.");
+    if (chosen.length > 1 || (chosen.length === 1 && surveyFile.test(chosen[0].name))) {
+      if (chosen.every(f => surveyFile.test(f.name))) { await addFiles(chosen, event.target); return; }
+      report("Per aprire più file scegli solo file .las, .laz, .csx o .csz.");
       return;
     }
     const file = chosen[0];
@@ -1388,8 +1577,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
     event.target.disabled = true;
     report("Lettura del rilievo…");
     try {
-      if (/\.la[sz]$/i.test(file.name)) {
-        const { meta, bytes } = await readLasCloud(file, report);
+      if (surveyFile.test(file.name)) {
+        const { meta, bytes } = await readSurveyCloud(file, report);
         pending = { meta: checkMetadata(meta) };
         installCloud(bytes);
       } else {
@@ -1729,7 +1918,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   element("measure-csv").addEventListener("click", () => {
     if (!measures.length) return;
     const base = (cloud?.file_name ?? "rilievo").replace(/\.[^.]+$/, "");
-    offerFile(base + "_misure.csv", new Blob(["﻿" + measureText(";")], { type: "text/csv;charset=utf-8" }));
+    offerFile(base + "_misure.csv", new Blob(["\ufeff" + measureText(";")], { type: "text/csv;charset=utf-8" }));
   });
 
   // ---------------- Zoom e spostamento della pianta
@@ -1802,7 +1991,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       for (const [k, file] of files.entries()) {
         report("Lettura di " + file.name + " (" + (k + 1) + " di " + files.length + ")…");
         try {
-          const { meta, bytes } = await readLasCloud(file, message => report(file.name + ": " + message));
+          const { meta, bytes } = await readSurveyCloud(file, message => report(file.name + ": " + message));
           checkMetadata(meta);
           datasets.push({ meta, bytes, state: null });
           added++;
@@ -1962,7 +2151,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
   }
 
   element("add-files").addEventListener("change", async event => {
-    const files = Array.from(event.target.files).filter(f => /\.la[sz]$/i.test(f.name));
+    const files = Array.from(event.target.files).filter(f => surveyFile.test(f.name));
     event.target.value = "";
     if (files.length) await addFiles(files, event.target);
   });
@@ -2494,8 +2683,8 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       input.dispatchEvent(new Event("change"));
       return;
     }
-    const surveys = files.filter(file => /\.la[sz]$/i.test(file.name));
-    if (!surveys.length) { report("Per aggiungere rilievi trascina file .las o .laz."); return; }
+    const surveys = files.filter(file => surveyFile.test(file.name));
+    if (!surveys.length) { report("Per aggiungere rilievi trascina file .las, .laz, .csx o .csz."); return; }
     if (!element("add-files").disabled) await addFiles(surveys, element("add-files"));
   });
 
@@ -2761,7 +2950,7 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Il salvataggio non è disponibile in questa vista.", "Saving is not available in this view.", "Η αποθήκευση δεν είναι διαθέσιμη σε αυτή την προβολή."],
       ["Scegli un punto più distante lungo il passaggio.", "Choose a point further along the passage.", "Επιλέξτε ένα σημείο πιο μακριά κατά μήκος του περάσματος."],
       ["L’intestazione LAS/LAZ contiene valori incoerenti.", "The LAS/LAZ header contains inconsistent values.", "Η κεφαλίδα LAS/LAZ περιέχει ασυνεπείς τιμές."],
-      ["Per aprire più file scegli solo file .las o .laz.", "To open several files choose only .las or .laz files.", "Για πολλά αρχεία επιλέξτε μόνο αρχεία .las ή .laz."],
+      ["Per aprire più file scegli solo file .las, .laz, .csx o .csz.", "To open several files choose only .las, .laz, .csx or .csz files.", "Για πολλά αρχεία επιλέξτε μόνο αρχεία .las, .laz, .csx ή .csz."],
       ["Misura: clicca sopra la nuvola visibile in pianta.", "Measure: click on the cloud visible in the plan.", "Μέτρηση: κάντε κλικ πάνω στο νέφος που φαίνεται στην κάτοψη."],
       ["La struttura LAZ non corrisponde all’intestazione.", "The LAZ structure does not match the header.", "Η δομή του LAZ δεν αντιστοιχεί στην κεφαλίδα."],
       ["I dati non corrispondono alla scheda del rilievo.", "The data do not match the survey sheet.", "Τα δεδομένα δεν αντιστοιχούν στο δελτίο της αποτύπωσης."],
@@ -2878,9 +3067,22 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       ["Questo browser non può creare video MP4 a questa risoluzione: prova 1080p o 720p.", "This browser cannot create MP4 videos at this resolution: try 1080p or 720p.", "Αυτός ο φυλλομετρητής δεν μπορεί να δημιουργήσει βίντεο MP4 σε αυτή την ανάλυση: δοκιμάστε 1080p ή 720p."],
       ["Il video sarebbe più lungo di 15 minuti: aumenta la Velocità Play.", "The video would be longer than 15 minutes: increase the Play speed.", "Το βίντεο θα ξεπερνούσε τα 15 λεπτά: αυξήστε την ταχύτητα αναπαραγωγής."],
       ["Libreria video non caricata (serve Internet).", "Video library not loaded (Internet needed).", "Η βιβλιοθήκη βίντεο δεν φορτώθηκε (χρειάζεται Internet)."],
-      ["Rilascia qui i file .las o .laz", "Drop .las or .laz files here", "Αφήστε εδώ τα αρχεία .las ή .laz"],
+      ["Rilascia qui i file .las, .laz, .csx o .csz", "Drop .las, .laz, .csx or .csz files here", "Αφήστε εδώ τα αρχεία .las, .laz, .csx ή .csz"],
       ["Puoi anche trascinare i file direttamente in questa pagina, anche dopo averne aperto uno.", "You can also drag files straight onto this page, even after opening one.", "Μπορείτε επίσης να σύρετε τα αρχεία απευθείας σε αυτή τη σελίδα, ακόμη και αφού ανοίξετε ένα."],
-      ["Per aggiungere rilievi trascina file .las o .laz.", "To add surveys drag .las or .laz files.", "Για να προσθέσετε αποτυπώσεις σύρετε αρχεία .las ή .laz."],
+      ["Per aggiungere rilievi trascina file .las, .laz, .csx o .csz.", "To add surveys drag .las, .laz, .csx or .csz files.", "Για να προσθέσετε αποτυπώσεις σύρετε αρχεία .las, .laz, .csx ή .csz."],
+      [" (anche COPC), oppure un rilievo DistoX salvato in cSurvey o TopoDroid (", " (also COPC), or a DistoX survey saved in cSurvey or TopoDroid (", " (και COPC), ή μια αποτύπωση DistoX αποθηκευμένη σε cSurvey ή TopoDroid ("],
+      ["Il file .csz non è un archivio valido.", "The .csz file is not a valid archive.", "Το αρχείο .csz δεν είναι έγκυρο αρχείο συμπίεσης."],
+      ["Nel file .csz non c’è il rilievo cSurvey.", "The .csz file does not contain a cSurvey survey.", "Το αρχείο .csz δεν περιέχει αποτύπωση cSurvey."],
+      ["Questo browser non riesce ad aprire il file .csz: aggiornalo, oppure salva il rilievo come .csx.", "This browser cannot open the .csz file: update it, or save the survey as .csx.", "Αυτός ο φυλλομετρητής δεν μπορεί να ανοίξει το αρχείο .csz: ενημερώστε τον ή αποθηκεύστε την αποτύπωση ως .csx."],
+      ["Il file non è un rilievo cSurvey valido.", "The file is not a valid cSurvey survey.", "Το αρχείο δεν είναι έγκυρη αποτύπωση cSurvey."],
+      ["Il rilievo cSurvey non contiene battute.", "The cSurvey survey contains no shots.", "Η αποτύπωση cSurvey δεν περιέχει βολές."],
+      ["Le stazioni del rilievo cSurvey non sono collegate tra loro.", "The stations of the cSurvey survey are not connected.", "Οι σταθμοί της αποτύπωσης cSurvey δεν συνδέονται μεταξύ τους."],
+      ["Il rilievo cSurvey non ha battute collegate a stazioni con coordinate.", "The cSurvey survey has no shots linked to stations with coordinates.", "Η αποτύπωση cSurvey δεν έχει βολές συνδεδεμένες με σταθμούς με συντεταγμένες."],
+      ["Lettura del rilievo cSurvey…", "Reading the cSurvey survey…", "Ανάγνωση της αποτύπωσης cSurvey…"],
+      ["Costruzione della nuvola dalla poligonale…", "Building the cloud from the survey line…", "Δημιουργία νέφους από την πολυγωνική…"],
+      ["Poligonale per quota · splay grigi · pareti bianche", "Survey line by height · splays grey · walls white", "Πολυγωνική κατά υψόμετρο · splay γκρι · τοιχώματα λευκά"],
+      ["poligonale, splay, LRUD", "survey line, splays, LRUD", "πολυγωνική, splay, LRUD"],
+      ["Rilievo", "Survey", "Αποτύπωση"],
       ["🌐 Vista 3D", "🌐 3D view", "🌐 Προβολή 3D"],
       ["Centra", "Centre", "Κεντράρισμα"],
       ["Trascina per ruotare in tutte le direzioni, rotella per avvicinarti, Maiusc + trascina (o tasto destro) per spostare.", "Drag to rotate in every direction, scroll to zoom, Shift + drag (or right button) to pan.", "Σύρετε για περιστροφή προς κάθε κατεύθυνση, ροδέλα για ζουμ, Shift + σύρσιμο (ή δεξί κουμπί) για μετακίνηση."],
@@ -2950,6 +3152,9 @@ function cameraElevation(floor, ceiling, idealHeight, scale, adapt) {
       [/Sistema del rilievo: (EPSG:\d+)\. Scegli uno sfondo per vedere la mappa\./g, "Survey system: $1. Choose a background to see the map.", "Σύστημα αποτύπωσης: $1. Επιλέξτε υπόβαθρο για να δείτε τον χάρτη."],
       [/Il file del rilievo dichiara (EPSG:\d+)\./g, "The survey file declares $1.", "Το αρχείο της αποτύπωσης δηλώνει $1."],
       [/Rilievo allineato su due punti: rotazione (-?[\d.,]+)°; distanza tra i due punti ([\d.,]+) m nel rilievo e ([\d.,]+) m tra i punti noti \(differenza (-?[\d.,]+) m\)\./g, "Survey aligned on two points: rotation $1°; distance between the two points $2 m in the survey and $3 m between the known points (difference $4 m).", "Η αποτύπωση ευθυγραμμίστηκε σε δύο σημεία: περιστροφή $1°· απόσταση μεταξύ των δύο σημείων $2 m στην αποτύπωση και $3 m μεταξύ των γνωστών σημείων (διαφορά $4 m)."],
+      [/EPSG:(\d+) \(WGS84 \/ UTM (\d+)N, dalla posizione GPS del rilievo\)\./g, "EPSG:$1 (WGS84 / UTM $2N, from the survey's GPS position).", "EPSG:$1 (WGS84 / UTM $2N, από τη θέση GPS της αποτύπωσης)."],
+      [/([\d.,]+) battute · ([\d.,]+) m di poligonale · (\d+) splay · (\d+) sezioni LRUD/g, "$1 shots · $2 m of survey line · $3 splays · $4 LRUD sections", "$1 βολές · $2 m πολυγωνικής · $3 splay · $4 τομές LRUD"],
+      [/ · poligonale ricalcolata senza chiusura degli anelli/g, " · survey line recomputed without loop closure", " · πολυγωνική επανυπολογισμένη χωρίς κλείσιμο βρόχων"],
       [/Registrazione… (\d+)%/g, "Recording… $1%", "Εγγραφή… $1%"],
       [/Correzione applicata: ([\d.,]+) m verso (\S+) · rotazione (-?[\d.,]+)°\./g, "Applied correction: $1 m towards $2 · rotation $3°.", "Εφαρμοσμένη διόρθωση: $1 m προς $2 · περιστροφή $3°."],
       [/L’ingresso del rilievo cade a ([\d.,]+) m verso (\S+) dal punto noto\./g, "The survey entrance lies $1 m towards $2 of the known point.", "Η είσοδος της αποτύπωσης βρίσκεται $1 m προς $2 από το γνωστό σημείο."],
